@@ -507,7 +507,15 @@ mod tests {
         assert!(calls.contains(
             &"cmdkey /generic:TERMSRV/127.0.0.2 /user:bricolo-agent /pass:s3cret-pw".to_string()
         ));
-        assert!(calls.iter().any(|c| c.starts_with("schtasks /create /f /tn bricolo-vs-1-1 /sc once /st 00:00 /it /ru bricolo-agent /rp s3cret-pw /tr powershell.exe")));
+        // On Windows the account carries this machine's name.
+        let ru = run_as(
+            "bricolo-agent",
+            std::env::var("COMPUTERNAME").ok().as_deref(),
+        );
+        let create = format!(
+            "schtasks /create /f /tn bricolo-vs-1-1 /sc once /st 00:00 /it /ru {ru} /rp s3cret-pw /tr powershell.exe"
+        );
+        assert!(calls.iter().any(|c| c.starts_with(&create)), "{calls:?}");
         assert!(calls.contains(&"schtasks /run /tn bricolo-vs-1-1".to_string()));
         for call in [
             r"reg add HKCU\Software\Microsoft\Terminal Server Client /v AuthenticationLevelOverride /t REG_DWORD /d 0 /f",
