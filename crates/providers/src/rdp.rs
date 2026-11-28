@@ -76,6 +76,19 @@ pub fn active_session(output: &str, user: &str) -> Option<u32> {
     })
 }
 
+/// The account as `schtasks /ru` needs it: `computer\user` for a local
+/// account named without its machine. Unqualified, Task Scheduler stores
+/// the task's password but runs it as "(default user)" and fails with
+/// "Element not found".
+pub fn run_as(user: &str, computer: Option<&str>) -> String {
+    match computer {
+        Some(c) if !c.is_empty() && !user.contains('\\') && !user.contains('@') => {
+            format!("{c}\\{user}")
+        }
+        _ => user.to_string(),
+    }
+}
+
 /// Where `mstsc` keeps this user's settings.
 const CLIENT_KEY: &str = r"HKCU\Software\Microsoft\Terminal Server Client";
 const AUTH_OVERRIDE: &str = "AuthenticationLevelOverride";
@@ -323,6 +336,7 @@ impl<R: Runner> Plans<'_, R> {
         let command = format!(
             "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script_path}\""
         );
+        let user = run_as(&a.user, std::env::var("COMPUTERNAME").ok().as_deref());
         self.run(
             "schtasks",
             &[
@@ -336,7 +350,7 @@ impl<R: Runner> Plans<'_, R> {
                 "00:00",
                 "/it",
                 "/ru",
-                &a.user,
+                &user,
                 "/rp",
                 &a.password,
                 "/tr",
@@ -377,6 +391,21 @@ mod tests {
         assert_eq!(reg_dword(out, "AuthenticationLevelOverride"), Some(2));
         assert_eq!(reg_dword(out, "Other"), None);
         assert_eq!(reg_dword("", "AuthenticationLevelOverride"), None);
+    }
+
+    #[test]
+    fn tasks_run_as_the_machines_account() {
+        assert_eq!(
+            run_as("bricolo-agent", Some("HOST1")),
+            r"HOST1\bricolo-agent"
+        );
+        assert_eq!(run_as(r"DOM\agent", Some("HOST1")), r"DOM\agent");
+        assert_eq!(
+            run_as("agent@corp.example", Some("HOST1")),
+            "agent@corp.example"
+        );
+        assert_eq!(run_as("bricolo-agent", None), "bricolo-agent");
+        assert_eq!(run_as("bricolo-agent", Some("")), "bricolo-agent");
     }
 
     #[test]
