@@ -29,9 +29,9 @@
 //! - `stop` signs the session out (`logoff`), ends `mstsc` and removes the
 //!   stored connection credentials.
 //!
-//! `schtasks /rp` and `cmdkey /pass` take the password on their command
-//! lines, where other processes of this machine can read it while they
-//! run; use an account made for this alone.
+//! `cmdkey /pass` takes the password on its command line, where other
+//! processes of this machine can read it while it runs; use an account
+//! made for this alone.
 
 use std::time::Duration;
 
@@ -76,10 +76,9 @@ pub fn active_session(output: &str, user: &str) -> Option<u32> {
     })
 }
 
-/// The account as `schtasks /ru` needs it: `computer\user` for a local
-/// account named without its machine. Unqualified, Task Scheduler stores
-/// the task's password but runs it as "(default user)" and fails with
-/// "Element not found".
+/// The account for `schtasks /ru`: `computer\user` for a local account
+/// named without its machine, so it never resolves to a domain account of
+/// the same name.
 pub fn run_as(user: &str, computer: Option<&str>) -> String {
     match computer {
         Some(c) if !c.is_empty() && !user.contains('\\') && !user.contains('@') => {
@@ -332,6 +331,12 @@ impl<R: Runner> Plans<'_, R> {
     }
 
     /// Runs `script` as a task in `user`'s session and waits for it.
+    ///
+    /// `/it` without a password makes an InteractiveToken task: it runs in
+    /// the account's session while one is open, which the RDP screen keeps
+    /// open. Given `/rp` too, schtasks makes it InteractiveTokenOrPassword,
+    /// which `schtasks /run` cannot start ("Element not found"), as CI
+    /// showed on Windows Server 2025.
     pub fn in_session(&self, a: &Account, name: &str, script_path: &str) -> Result<(), CallError> {
         let command = format!(
             "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script_path}\""
@@ -340,21 +345,8 @@ impl<R: Runner> Plans<'_, R> {
         self.run(
             "schtasks",
             &[
-                "/create",
-                "/f",
-                "/tn",
-                name,
-                "/sc",
-                "once",
-                "/st",
-                "00:00",
-                "/it",
-                "/ru",
-                &user,
-                "/rp",
-                &a.password,
-                "/tr",
-                &command,
+                "/create", "/f", "/tn", name, "/sc", "once", "/st", "00:00", "/it", "/ru", &user,
+                "/tr", &command,
             ],
         )
         .map_err(|e| step(e, "schtasks /create"))?;
@@ -513,7 +505,7 @@ mod tests {
             std::env::var("COMPUTERNAME").ok().as_deref(),
         );
         let create = format!(
-            "schtasks /create /f /tn bricolo-vs-1-1 /sc once /st 00:00 /it /ru {ru} /rp s3cret-pw /tr powershell.exe"
+            "schtasks /create /f /tn bricolo-vs-1-1 /sc once /st 00:00 /it /ru {ru} /tr powershell.exe"
         );
         assert!(calls.iter().any(|c| c.starts_with(&create)), "{calls:?}");
         assert!(calls.contains(&"schtasks /run /tn bricolo-vs-1-1".to_string()));
