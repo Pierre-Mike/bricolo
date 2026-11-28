@@ -213,6 +213,14 @@ fn ok(r: Ran, what: &str) -> Result<String, CallError> {
     r.text(what)
 }
 
+/// `e` with the step that failed in front, when it is a failure.
+fn step(e: CallError, what: &str) -> CallError {
+    match e {
+        CallError::Failed(m) => CallError::Failed(format!("{what}: {m}")),
+        e => e,
+    }
+}
+
 impl<R: Runner> Plans<'_, R> {
     fn run(&self, program: &str, args: &[&str]) -> Result<String, CallError> {
         let r = self.runner.run(program, args, None, TIMEOUT)?;
@@ -334,8 +342,11 @@ impl<R: Runner> Plans<'_, R> {
                 "/tr",
                 &command,
             ],
-        )?;
-        self.run("schtasks", &["/run", "/tn", name]).map(drop)
+        )
+        .map_err(|e| step(e, "schtasks /create"))?;
+        self.run("schtasks", &["/run", "/tn", name])
+            .map(drop)
+            .map_err(|e| step(e, "schtasks /run"))
     }
 
     pub fn delete_task(&self, name: &str) {

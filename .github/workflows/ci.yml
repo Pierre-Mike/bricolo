@@ -164,6 +164,12 @@ jobs:
           $code = $LASTEXITCODE
           Stop-Job $watch; Receive-Job $watch *> "$diag\watch-job.txt"
           query session *> "$diag\query-session.txt"
+          & {
+            "=== Lsa disabledomaincreds (1: Windows keeps no passwords for tasks)"
+            reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v disabledomaincreds
+            "=== bricolo tasks"
+            schtasks /query /fo LIST /v | Select-String -Context 0,30 "bricolo-vs"
+          } *> "$diag\tasks.txt"
           $logs = @(
             'Microsoft-Windows-TerminalServices-RDPClient/Operational',
             'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational',
