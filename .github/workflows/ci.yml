@@ -134,6 +134,9 @@ jobs:
           Set-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server" fDenyTSConnections 0
           cmdkey /generic:bricolo/virtual-screen-rdp-user /user:bricolo /pass:bricolo-agent
           cmdkey /generic:bricolo/virtual-screen-rdp-password /user:bricolo /pass:$pw
+          # For the task experiment after a failed RDP test.
+          "::add-mask::$pw"
+          "RDP_PW=$pw" >> $env:GITHUB_ENV
       # While the test runs, a screenshot and the visible window titles
       # every 3 s; after it, the Remote Desktop client and server logs and
       # the sign-in audit events. All go up as an artifact when it fails.
@@ -194,6 +197,51 @@ jobs:
             Format-List TimeCreated, Id, Message |
             Out-String -Width 400 | Add-Content "$diag\events.txt"
           exit $code
+      # Which way of making a task in the account's session starts at all:
+      # schtasks /it with a password (what the node does), /it without one,
+      # Register-ScheduledTask with an Interactive principal, and schtasks
+      # without /it. Each task writes a file when it runs.
+      - name: RDP task experiment
+        if: failure()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $diag = "$env:RUNNER_TEMP\rdp-diag"
+          $log = "$diag\experiment.txt"
+          $user = "$env:COMPUTERNAME\bricolo-agent"
+          function note($t) { $t | Add-Content $log }
+          function hasSession { (query session 2>&1 | Out-String) -match "bricolo-agent\s+\d+\s+Active" }
+          if (-not (hasSession)) {
+            note "no session: connecting"
+            reg add "HKCU\Software\Microsoft\Terminal Server Client" /v AuthenticationLevelOverride /t REG_DWORD /d 0 /f | Out-Null
+            cmdkey /generic:TERMSRV/127.0.0.2 /user:bricolo-agent /pass:$env:RDP_PW | Out-Null
+            Start-Process mstsc.exe -ArgumentList "/v:127.0.0.2", "/w:1024", "/h:768"
+            foreach ($i in 1..60) { if (hasSession) { break }; Start-Sleep 1 }
+          }
+          note (query session 2>&1 | Out-String)
+          function attempt($name, [scriptblock]$make) {
+            $out = "C:\Users\Public\$name.txt"
+            Remove-Item $out -ErrorAction SilentlyContinue
+            note "=== $name"
+            note (& $make $out 2>&1 | Out-String)
+            note ("run: " + (schtasks /run /tn $name 2>&1 | Out-String))
+            Start-Sleep 5
+            note ("wrote: " + (Test-Path $out) + " " + (Get-Content $out -ErrorAction SilentlyContinue))
+            note (schtasks /query /tn $name /xml 2>&1 | Select-String "LogonType|UserId|RunLevel" | Out-String)
+            schtasks /delete /f /tn $name 2>&1 | Out-Null
+          }
+          attempt "bx-it-pw" { param($o) schtasks /create /f /tn bx-it-pw /sc once /st 00:00 /it /ru $user /rp $env:RDP_PW /tr "cmd /c whoami > $o" }
+          attempt "bx-it-nopw" { param($o) cmd /c "echo.| schtasks /create /f /tn bx-it-nopw /sc once /st 00:00 /it /ru $user /tr `"cmd /c whoami > $o`"" }
+          attempt "bx-ps-interactive" { param($o)
+            $a = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c whoami > $o"
+            $pr = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+            Register-ScheduledTask -TaskName bx-ps-interactive -Action $a -Principal $pr -Force | Out-String }
+          attempt "bx-pw" { param($o) schtasks /create /f /tn bx-pw /sc once /st 00:00 /ru $user /rp $env:RDP_PW /tr "cmd /c whoami > $o" }
+          "=== Task Scheduler log" | Add-Content $log
+          Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational -MaxEvents 200 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match "bx-" } | Sort-Object TimeCreated |
+            Format-Table -AutoSize -Wrap TimeCreated, Id, LevelDisplayName, Message |
+            Out-String -Width 400 | Add-Content $log
       - name: RDP diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
