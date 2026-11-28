@@ -385,7 +385,6 @@ class Engine:
             proc = Sam3TrackerProcessor.from_pretrained(MODEL)
             model = Sam3TrackerModel.from_pretrained(MODEL)
         model = model.to(self.device, self.dtype).eval()
-        torch.set_grad_enabled(False)
         self.models[key] = (proc, model)
         self._share_backbone()
         log(f"loaded {key} on {self.device} in {time.time() - t0:.1f}s")
@@ -436,6 +435,16 @@ class Engine:
         """Every instance of each prompt, with box as an extra example."""
         import torch
 
+        # inference_mode for the whole call, the encoder included: the server
+        # answers each request on its own thread, and set_grad_enabled(False)
+        # holds only for the thread that called it. With autograd on, each
+        # cached encoder output kept its whole graph, gigabytes per picture.
+        with torch.inference_mode():
+            return self._find(image, key, prompts, box, threshold)
+
+    def _find(self, image, key, prompts, box, threshold):
+        import torch
+
         proc, model = self._load("find")
         pixels = proc(images=image, return_tensors="pt")
         vision = self._encoded("find", key, lambda: model.get_vision_features(
@@ -467,6 +476,12 @@ class Engine:
 
     def click(self, image, key, points, box):
         """The one object the clicks and the box point at."""
+        import torch
+
+        with torch.inference_mode():
+            return self._click(image, key, points, box)
+
+    def _click(self, image, key, points, box):
         import torch
 
         proc, model = self._load("click")

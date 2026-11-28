@@ -2,7 +2,7 @@
 
 Meta's [Segment Anything 3](https://huggingface.co/facebook/sam3) on `127.0.0.1:8806`, through `transformers`. It cuts objects out of a picture from a few words ("mug", "every car"), from clicks, or from a box. The header of `server.py` lists the endpoints.
 
-`server.py` names its packages (torch, transformers, pillow, numpy) in an inline script block, so node.toml runs it with `uv run --script server.py`. At start it downloads `facebook/sam3`'s `model.safetensors` (3.4 GB) into the Hugging Face cache and answers `{"ready": false}` until it is on disk. A model loads on its first request (a few seconds) and unloads after `SAM3_IDLE_SECS` (600) without one.
+`server.py` names its packages (torch, transformers, pillow, numpy) in an inline script block, so node.toml runs it with `uv run --script server.py`. At start it downloads `facebook/sam3`'s `model.safetensors` (3.4 GB) into the Hugging Face cache and answers `{"ready": false}` until it is on disk. A model loads on its first request and unloads after `SAM3_IDLE_SECS` (600) without one. On an M2 Max in float16, that first call takes about 40 seconds (loading, then warming up the GPU). After that, a new picture takes about 1 second for text and 0.8 for a click, and more prompts or clicks on the same picture take 0.01 to 0.5 seconds.
 
 The weights are gated. Before the first start:
 
