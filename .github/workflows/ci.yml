@@ -141,6 +141,7 @@ jobs:
         shell: pwsh
         run: |
           $diag = "$env:RUNNER_TEMP\rdp-diag"
+          wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true
           New-Item -ItemType Directory -Force $diag | Out-Null
           $watch = Start-Job -ArgumentList $diag -ScriptBlock {
             param($diag)
@@ -169,6 +170,11 @@ jobs:
             reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v disabledomaincreds
             "=== bricolo tasks"
             schtasks /query /fo LIST /v | Select-String -Context 0,30 "bricolo-vs"
+            "=== Task Scheduler log"
+            Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational -MaxEvents 80 -ErrorAction SilentlyContinue |
+              Sort-Object TimeCreated |
+              Format-Table -AutoSize -Wrap TimeCreated, Id, LevelDisplayName, Message |
+              Out-String -Width 400
           } *> "$diag\tasks.txt"
           $logs = @(
             'Microsoft-Windows-TerminalServices-RDPClient/Operational',
