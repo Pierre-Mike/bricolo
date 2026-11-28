@@ -22,6 +22,12 @@ bricolo sidecar add sapiens2 --command /Users/me/.local/bin/uv --port 8805 \
 
 Open http://127.0.0.1:8805/ and drop a photo (or paste one). The page shows the body parts in colour, the cut-out and the joints, with a legend and the keypoint JSON. It sends the image itself, so the server works in a temporary folder it deletes after each photo.
 
+### Live camera
+
+**Start camera** on the same page streams your webcam through the server: body parts in colour, a cut-out on a plain background, the pose skeleton, or parts and pose together. On an M2 Max that runs at about 4 frames a second for parts or pose, and 2 for both. The first frame takes up to a minute while the model loads. Browsers allow the camera on `127.0.0.1`, so open the page in Safari or Chrome (the Claude app's browser pane blocks cameras).
+
+Live frames go to `POST /live/seg` and `POST /live/pose`, which buy speed with a little accuracy: the model reads 512×384 instead of 1024×768 (98% of pixels get the same class), pose treats the whole frame as one person and skips the detector and the sub-pixel refinement, and `/live/seg` answers the raw class bytes for the browser to colour. `SAPIENS2_LIVE_SIZE` changes the size (`640x480` is sharper and slower). Models run in float16 on a GPU (`SAPIENS2_DTYPE`), a third faster than float32 on Apple Silicon.
+
 ## Calls
 
 Send an absolute image path as the body. Results are written next to the image, or into `?out=/abs/dir`.

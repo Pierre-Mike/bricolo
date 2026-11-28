@@ -72,6 +72,23 @@
         border: 1px solid var(--line); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .msg { padding: 12px 14px; color: var(--err); white-space: pre-wrap; }
   .msg:empty { display: none; }
+  #live { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          margin: 0 0 22px; overflow: hidden; }
+  #live .head { border-bottom: 1px solid var(--line); }
+  #live .head b { flex: 1; }
+  #live .stats { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  #live .controls { display: flex; gap: 10px 16px; flex-wrap: wrap; align-items: center; color: var(--muted);
+          padding: 10px 14px; }
+  #live select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px;
+          background: var(--card); color: var(--text); }
+  #stage { position: relative; display: none; background: #000; }
+  #stage.on { display: block; }
+  #stage.mirror { transform: scaleX(-1); }
+  #stage video, #stage canvas { display: block; width: 100%; height: auto; }
+  #stage canvas { position: absolute; inset: 0; height: 100%; }
+  #liveMsg { padding: 0 14px 12px; color: var(--err); }
+  #liveMsg:empty { display: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .api { color: var(--muted); margin-top: 30px; font-size: 12.5px; }
   .api code { font: 12px ui-monospace, Menlo, monospace; word-break: break-all; }
 </style>
@@ -81,6 +98,26 @@
   <h1>Sapiens2</h1>
   <p class="sub">Body-part segmentation and pose on this Mac. Drop a photo with people in it; nothing leaves the machine.</p>
   <p id="health" class="wait">Checking the server…</p>
+
+  <section id="live" aria-label="Live camera">
+    <div class="head">
+      <b>Live camera</b>
+      <span class="stats" id="liveStats"></span>
+      <button id="liveBtn" class="primary">Start camera</button>
+    </div>
+    <div class="controls">
+      <label>Show <select id="liveMode">
+        <option value="parts">Body parts</option>
+        <option value="cutout">Cut out (hide the background)</option>
+        <option value="pose">Pose</option>
+        <option value="both">Parts and pose</option>
+      </select></label>
+      <label>Camera <select id="liveCam"></select></label>
+      <label><input id="liveMirror" type="checkbox" checked> Mirror</label>
+    </div>
+    <div id="stage" class="mirror"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <div id="liveMsg"></div>
+  </section>
 
   <div id="drop" tabindex="0" role="button" aria-label="Choose images">
     <b>Drop photos here, click to choose, or paste an image</b>
@@ -256,6 +293,165 @@ async function run(job) {
     job.msg.textContent = String(e.message || e);
   } finally {
     clearInterval(tick);
+  }
+}
+
+// ── live camera ─────────────────────────────────────────────────────────────
+// One frame in flight at a time: grab, send, draw, repeat. The server reads the
+// frame at 512x384, so a 640-wide JPEG is all it needs.
+const SKELETON = [
+  ["left_shoulder", "right_shoulder"], ["left_shoulder", "left_elbow"], ["left_elbow", "left_wrist"],
+  ["right_shoulder", "right_elbow"], ["right_elbow", "right_wrist"], ["left_shoulder", "left_hip"],
+  ["right_shoulder", "right_hip"], ["left_hip", "right_hip"], ["left_hip", "left_knee"],
+  ["left_knee", "left_ankle"], ["right_hip", "right_knee"], ["right_knee", "right_ankle"],
+  ["left_ankle", "left_heel"], ["left_ankle", "left_big_toe"], ["right_ankle", "right_heel"],
+  ["right_ankle", "right_big_toe"], ["nose", "left_eye"], ["nose", "right_eye"],
+  ["left_eye", "left_ear"], ["right_eye", "right_ear"], ["nose", "neck"],
+];
+const live = { on: false, stream: null, frames: 0, since: 0, ms: [] };
+const video = $("video"), overlay = $("overlay"), stage = $("stage");
+const grab = document.createElement("canvas");      // the frame we send
+const labelsCanvas = document.createElement("canvas"); // the class map, coloured
+
+$("liveMirror").addEventListener("change", e => stage.classList.toggle("mirror", e.target.checked));
+$("liveBtn").addEventListener("click", () => live.on ? stopLive() : startLive());
+$("liveCam").addEventListener("change", () => { if (live.on) { stopLive(); startLive(); } });
+
+async function listCameras() {
+  const sel = $("liveCam"), current = sel.value;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+  sel.replaceChildren(...cams.map((c, i) => el("option", { value: c.deviceId, textContent: c.label || `Camera ${i + 1}` })));
+  if (current) sel.value = current;
+}
+
+async function startLive() {
+  $("liveMsg").textContent = "";
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("liveMsg").textContent = "This browser gives no camera access here. Open the page at http://127.0.0.1:8805/ in Safari or Chrome.";
+    return;
+  }
+  try {
+    const id = $("liveCam").value;
+    live.stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(id ? { deviceId: { exact: id } } : {}) },
+      audio: false,
+    });
+  } catch (e) {
+    $("liveMsg").textContent = `No camera: ${e.message || e.name}. Allow camera access for this page and try again.`;
+    return;
+  }
+  video.srcObject = live.stream;
+  await video.play();
+  listCameras();
+  stage.classList.add("on");
+  live.on = true; live.frames = 0; live.since = performance.now(); live.ms = [];
+  $("liveStats").textContent = "Starting… the first frame loads the model, up to a minute";
+  $("liveBtn").textContent = "Stop";
+  $("liveBtn").classList.remove("primary");
+  loop();
+}
+
+function stopLive() {
+  live.on = false;
+  live.stream?.getTracks().forEach(t => t.stop());
+  live.stream = null;
+  stage.classList.remove("on");
+  $("liveBtn").textContent = "Start camera";
+  $("liveBtn").classList.add("primary");
+  $("liveStats").textContent = "";
+}
+
+function frameBlob() {
+  const w = 640, h = Math.round(video.videoHeight * w / video.videoWidth);
+  grab.width = w; grab.height = h;
+  grab.getContext("2d").drawImage(video, 0, 0, w, h);
+  return new Promise(res => grab.toBlob(res, "image/jpeg", 0.8));
+}
+
+async function post(path, blob) {
+  const r = await fetch(path, { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
+  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  return r;
+}
+
+async function loop() {
+  while (live.on) {
+    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 50)); continue; }
+    const mode = $("liveMode").value;
+    try {
+      const blob = await frameBlob();
+      let labels = null, pose = null, ms = 0;
+      if (mode !== "pose") {
+        const r = await post("/live/seg", blob);
+        labels = { w: +r.headers.get("X-Width"), h: +r.headers.get("X-Height"), data: new Uint8Array(await r.arrayBuffer()) };
+        ms += +r.headers.get("X-Ms");
+      }
+      if (mode === "pose" || mode === "both") {
+        const r = await post("/live/pose?set=body", blob);
+        pose = await r.json();
+        ms += pose.ms;
+      }
+      if (!live.on) break;
+      draw(mode, labels, pose);
+      live.frames++; live.ms.push(ms); if (live.ms.length > 20) live.ms.shift();
+      const secs = (performance.now() - live.since) / 1000;
+      if (secs > 1 && live.ms.length > 1) {
+        const avg = live.ms.reduce((a, b) => a + b, 0) / live.ms.length;
+        $("liveStats").textContent = `${(live.frames / secs).toFixed(1)} fps · model ${avg.toFixed(0)} ms`;
+        if (secs > 4) { live.frames = 0; live.since = performance.now(); }
+      }
+    } catch (e) {
+      $("liveMsg").textContent = String(e.message || e);
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+
+function draw(mode, labels, pose) {
+  const W = video.videoWidth, H = video.videoHeight;
+  overlay.width = W; overlay.height = H;
+  const g = overlay.getContext("2d");
+  // Under the overlay, the frame the server read, not the live video: the
+  // colours and joints then sit exactly on what they describe.
+  g.drawImage(grab, 0, 0, W, H);
+  if (labels) {
+    labelsCanvas.width = labels.w; labelsCanvas.height = labels.h;
+    const lg = labelsCanvas.getContext("2d");
+    if (mode === "cutout") {
+      // The frame we sent, with every background pixel made transparent.
+      lg.drawImage(grab, 0, 0, labels.w, labels.h);
+      const img = lg.getImageData(0, 0, labels.w, labels.h);
+      for (let i = 0; i < labels.data.length; i++) if (labels.data[i] === 0) img.data[i * 4 + 3] = 0;
+      lg.putImageData(img, 0, 0);
+      g.fillStyle = "#1b2761"; g.fillRect(0, 0, W, H);
+    } else {
+      const img = lg.createImageData(labels.w, labels.h);
+      for (let i = 0; i < labels.data.length; i++) {
+        const c = labels.data[i];
+        if (!c) continue;
+        const [r, gg, b] = COLOURS[c];
+        img.data[i * 4] = r; img.data[i * 4 + 1] = gg; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = 150;
+      }
+      lg.putImageData(img, 0, 0);
+    }
+    g.imageSmoothingEnabled = true;
+    g.drawImage(labelsCanvas, 0, 0, W, H);
+  }
+  if (pose) {
+    const sx = W / pose.width, sy = H / pose.height, r = Math.max(3, W / 200);
+    for (const p of pose.people) {
+      const k = p.keypoints, ok = n => k[n] && k[n][2] >= 0.3;
+      g.lineWidth = r * 0.8; g.strokeStyle = "rgba(255,255,255,0.85)";
+      for (const [a, b] of SKELETON) {
+        if (!ok(a) || !ok(b)) continue;
+        g.beginPath(); g.moveTo(k[a][0] * sx, k[a][1] * sy); g.lineTo(k[b][0] * sx, k[b][1] * sy); g.stroke();
+      }
+      for (const n in k) {
+        if (!ok(n)) continue;
+        g.beginPath(); g.arc(k[n][0] * sx, k[n][1] * sy, r, 0, Math.PI * 2);
+        g.fillStyle = "#f26822"; g.fill();
+      }
+    }
   }
 }
 

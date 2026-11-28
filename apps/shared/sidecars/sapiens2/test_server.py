@@ -46,6 +46,15 @@ class FakeEngine:
     def people(self, image):
         return self.people_found
 
+    def live_seg(self, image):
+        labels = np.zeros((6, 4), dtype=np.uint8)
+        labels[2:, 1:3] = server.SEG_CLASSES.index("torso")
+        return labels
+
+    def live_pose(self, image):
+        n = len(server.KEYPOINTS)
+        return np.full((n, 2), 7.0), np.linspace(0, 1, n)
+
     def pose(self, image, boxes):
         self.pose_boxes = boxes
         n = len(server.KEYPOINTS)
@@ -61,6 +70,15 @@ class Running:
         self.httpd = server.serve(state, port=0)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def raw(self, path, body, ctype="image/jpeg"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body)
+        req.add_header("Content-Type", ctype)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
 
     def call(self, path, body=None, ctype="text/plain", host=None, headers=None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body)
@@ -330,6 +348,40 @@ class Http(Base):
         self.assertFalse(os.path.exists(os.path.join(self.dir, "me.seg.png")))
         same = f"http://127.0.0.1:{srv.port}"
         self.assertEqual(srv.call("/seg", self.image.encode(), headers={"Origin": same})[0], 200)
+
+    def frame(self):
+        with open(self.image, "rb") as f:
+            return f.read()
+
+    def test_live_seg_answers_raw_classes(self):
+        _, srv = self.start()
+        code, headers, body = srv.raw("/live/seg", self.frame())
+        self.assertEqual(code, 200, body)
+        self.assertEqual((headers["X-Width"], headers["X-Height"]), ("4", "6"))
+        self.assertEqual(len(body), 24)
+        self.assertEqual(body[2 * 4 + 1], server.SEG_CLASSES.index("torso"))
+        self.assertEqual(body[0], 0)
+        self.assertIn("X-Ms", headers)
+
+    def test_live_pose(self):
+        _, srv = self.start()
+        code, _, body = srv.raw("/live/pose?set=body&min_score=0.5", self.frame())
+        self.assertEqual(code, 200, body)
+        r = json.loads(body)
+        self.assertEqual((r["width"], r["height"]), (80, 100))
+        person = r["people"][0]
+        self.assertIsNone(person["score"])
+        self.assertEqual(person["bbox"], [0, 0, 79, 99])
+        self.assertTrue(all(p[2] >= 0.5 for p in person["keypoints"].values()))
+        self.assertTrue(set(person["keypoints"]) <= {server.KEYPOINTS[i] for i in server.BODY})
+
+    def test_live_rejects(self):
+        _, srv = self.start()
+        self.assertEqual(srv.raw("/live/seg", b"nope")[0], 400)
+        self.assertEqual(srv.raw("/live/pose?min_score=x", self.frame())[0], 400)
+        self.assertEqual(srv.raw("/live/matte", self.frame())[0], 404)
+        _, srv2 = self.start(tasks=("seg",))
+        self.assertEqual(srv2.raw("/live/pose", self.frame())[0], 404)
 
     def test_unload(self):
         engine = FakeEngine()
