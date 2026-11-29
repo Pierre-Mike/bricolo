@@ -34,7 +34,7 @@ Every app is a plugin.
 | wake-word | `wake-word` (8803) |
 | world-clock | none |
 
-Shared sidecars: `parakeet` (8765, `[speech]`), `pocket-tts`, which runs twice, as `pocket-en` (8791, `[tts]`) and `pocket-fr` (8793), `sapiens2` (8805), body-part segmentation and pose, and `sam3` (8806), Segment Anything 3 from text, clicks or a box; no app calls these two yet.
+Shared sidecars: `parakeet` (8765, `[speech]`), `pocket-tts`, which runs twice, as `pocket-en` (8791, `[tts]`) and `pocket-fr` (8793), `sapiens2` (8805), body-part segmentation and pose, `sam3` (8806), Segment Anything 3 from text, clicks or a box, and `apple` (8807), Apple's on-device Vision, NaturalLanguage and Apple Intelligence models from a Swift server; no app calls these three yet.
 
 Paths under `/Users/me` and `/path/to/bricolo` are placeholders. Before installing an app, set its paths for your machine in the `[shell]` or `[disk]` allow list of its `plugin.toml`, and in `[settings]` (or `[plugins.<name>]` in `node.toml`).
 
