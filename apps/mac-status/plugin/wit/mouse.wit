@@ -23,6 +23,7 @@ interface mouse {
   /// click. `count` is 1 to 3; anything else answers `failed`.
   click: async func(button: button, count: u8) -> result<_, call-error>;
   /// Scrolls by whole lines: positive `dy` scrolls down, positive `dx`
-  /// scrolls right.
+  /// scrolls right. On Windows a line is one wheel notch, which scrolls
+  /// what the user set in Mouse settings, three lines by default.
   scroll: async func(dx: s32, dy: s32) -> result<_, call-error>;
 }

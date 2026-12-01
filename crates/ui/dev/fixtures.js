@@ -193,9 +193,12 @@
   ];
 
   const sidecars = [
-    { name: "parakeet", state: "ready", port: 8765, pid: 48211, restarts: 0, error: null },
-    { name: "pocket-en", state: "ready", port: 8791, pid: 48230, restarts: 1, error: "exited with status 1 (see sidecar:pocket-en in the logs)" },
-    { name: "noseguard", state: "unhealthy", port: 8802, pid: 48244, restarts: 0, error: "GET /health: timed out after 2 s" },
+    { name: "dsh", state: "ready", port: 3080, pid: 48190, restarts: 0, error: null, disabled: false, used_by: { capabilities: [], plugins: ["dsh"], peers: [] } },
+    { name: "parakeet", state: "ready", port: 8765, pid: 48211, restarts: 0, error: null, disabled: false, used_by: { capabilities: ["speech"], plugins: [], peers: ["ipad"] } },
+    { name: "pocket-en", state: "ready", port: 8791, pid: 48230, restarts: 1, error: "exited with status 1 (see sidecar:pocket-en in the logs)", disabled: false, used_by: { capabilities: ["tts"], plugins: [], peers: [] } },
+    { name: "pocket-fr", state: "stopped", port: 8793, pid: null, restarts: 0, error: null, disabled: true, used_by: { capabilities: [], plugins: [], peers: [] } },
+    { name: "noseguard", state: "unhealthy", port: 8802, pid: 48244, restarts: 0, error: "GET /health: timed out after 2 s", disabled: false, used_by: { capabilities: [], plugins: [], peers: [] } },
+    { name: "sam3", state: "asleep", port: 8806, pid: null, restarts: 0, error: null, disabled: false, idle_secs: 600, used_by: { capabilities: [], plugins: ["sam3"], peers: [] } },
   ];
 
   const mesh = {

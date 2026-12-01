@@ -14,6 +14,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::caller::Caller;
 use crate::error::CallError;
+use crate::sidecar::SidecarWaker;
 
 /// Bytes of response body kept; a longer body fails the call.
 pub const BODY_CAP: u64 = 8 << 20;
@@ -105,14 +106,25 @@ pub trait HttpProvider: Send + Sync {
     async fn send(&self, caller: &Caller, request: Request) -> Result<Response, CallError>;
 }
 
-/// Requests from this node.
-pub struct LocalHttp;
+/// Requests from this node. A request to one of its sidecars wakes it if
+/// it sleeps, and keeps it awake until the answer arrives.
+#[derive(Default)]
+pub struct LocalHttp {
+    sidecars: SidecarWaker,
+}
+
+impl LocalHttp {
+    pub fn new(sidecars: SidecarWaker) -> Self {
+        Self { sidecars }
+    }
+}
 
 #[async_trait]
 impl HttpProvider for LocalHttp {
     async fn send(&self, caller: &Caller, request: Request) -> Result<Response, CallError> {
         check_url(&caller.http, &request.url)?;
         let timeout = request.timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
+        let _in_use = self.sidecars.using(&request.url).await;
         tokio::task::spawn_blocking(move || send_blocking(request, timeout))
             .await
             .map_err(CallError::failed)?
@@ -353,13 +365,13 @@ pub(crate) mod tests {
             timeout: None,
         };
         let c = caller(&["127.0.0.1:1"]);
-        let denied = LocalHttp
+        let denied = LocalHttp::default()
             .send(&c, req(format!("http://127.0.0.1:{port}/")))
             .await;
         assert_eq!(denied, Err(CallError::Denied));
         // localhost is a different host than 127.0.0.1 for the list.
         let c = caller(&[&format!("127.0.0.1:{port}")]);
-        let denied = LocalHttp
+        let denied = LocalHttp::default()
             .send(&c, req(format!("http://localhost:{port}/")))
             .await;
         assert_eq!(denied, Err(CallError::Denied));
@@ -376,7 +388,7 @@ pub(crate) mod tests {
             }
         });
         let c = caller(&[&format!("127.0.0.1:{port}")]);
-        let response = LocalHttp
+        let response = LocalHttp::default()
             .send(
                 &c,
                 Request {
@@ -401,7 +413,7 @@ pub(crate) mod tests {
         assert_eq!(req.method, "POST");
         assert!(req.headers.iter().any(|(k, v)| k == "x-test" && v == "1"));
         // A 404 is a response, not an error.
-        let response = LocalHttp
+        let response = LocalHttp::default()
             .send(
                 &c,
                 Request {

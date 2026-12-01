@@ -572,8 +572,14 @@ code,
     background var(--dur-fast);
 }
 
+/* An app that is off: its name goes muted instead of fading the whole
+   card, so the text keeps its contrast. */
 .tile.dim {
-  opacity: 0.72;
+  background: var(--surface-2);
+}
+
+.tile.dim h3 .name {
+  color: var(--muted);
 }
 
 .tile-head {
@@ -872,6 +878,11 @@ td.err {
   .table-wrap .narrow-only {
     display: block;
   }
+
+  /* A sidecar's Sleep, Restart and Turn off keep only their icons. */
+  .table-wrap .row-actions .btn-label {
+    display: none;
+  }
 }
 
 .peer-error.old {
@@ -1093,6 +1104,7 @@ td.err {
 }
 
 .used-by {
+  font-size: var(--fs-sm);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1162,8 +1174,13 @@ p.error.warn {
 }
 
 .tabs .n.warn {
-  background: var(--warn);
-  color: var(--on-fill);
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn-text);
+}
+
+.tabs .n.draft {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .drawer-body .kv {
@@ -1436,7 +1453,9 @@ p.error.warn {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-3);
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 50%;
   color: var(--muted);
   font-size: var(--fs-xs);
 }
@@ -2216,4 +2235,105 @@ td.small {
   display: flex;
   align-items: center;
   gap: var(--sp-5);
+}
+
+/* A sidecar's Sleep or Wake, Restart, and Turn off sit side by side. */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.used-by {
+  font-size: var(--fs-sm);
+  margin-top: var(--sp-1);
+}
+
+/* Asks before stopping a sidecar that something uses. */
+.table-wrap tr.confirm-row td {
+  white-space: normal;
+}
+
+.confirm-row p.error.warn {
+  margin: 0 0 var(--sp-2);
+}
+
+.confirm-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+/* Controls: a switch or button waiting for the app to answer. */
+
+.switch.busy .slider {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.btn.busy,
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.btn.done {
+  border-color: var(--ok);
+}
+
+.switch-text,
+.ctl-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An app's button label can be 200 bytes: it wraps to the drawer's width. */
+.ctl-buttons .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--control-h);
+  padding-block: var(--sp-2);
+  white-space: normal;
+  text-align: left;
+}
+
+.ctl-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.drawer-head .power.is-off {
+  color: var(--muted);
+}
+
+.drawer-head .power:not(.is-off) {
+  color: var(--ok-text);
+}
+
+.card-foot .unsaved {
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--err);
+  outline-color: var(--err);
+}
+
+.field input.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

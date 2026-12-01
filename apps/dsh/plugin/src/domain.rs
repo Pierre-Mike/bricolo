@@ -8,6 +8,8 @@ pub const RETRY_SECS: &[u32] = &[2, 5, 10, 20];
 pub const TAIL_BYTES: usize = 65_536;
 
 pub const RESTARTING: &str = "Restarting the server…";
+pub const STARTING: &str = "Starting the server…";
+pub const STOPPING: &str = "Stopping the server…";
 
 /// The settings from `init`, with defaults for missing keys.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,23 +98,35 @@ pub struct State {
 
 impl State {
     /// Records a poll. Returns the line to log when the server came up or
-    /// went down.
+    /// went down. A start or restart ends when it answers, a stop when it
+    /// no longer does.
     pub fn polled(&mut self, up: bool) -> Option<&'static str> {
         let changed = up != self.running;
         self.running = up;
-        if up {
+        let stopping = self.busy.as_deref() == Some(STOPPING);
+        if up != stopping {
             self.busy = None;
         }
         changed.then_some(if up { "server up" } else { "server down" })
     }
 
-    /// Starts a restart. False while one is already under way.
-    pub fn begin_restart(&mut self) -> bool {
+    /// Starts a restart, start or stop (`RESTARTING`, `STARTING`,
+    /// `STOPPING`). False while another is under way.
+    pub fn begin(&mut self, what: &str) -> bool {
         if self.busy.is_some() {
             return false;
         }
-        self.busy = Some(RESTARTING.into());
+        self.busy = Some(what.into());
         true
+    }
+
+    /// The Server switch: on while it answers or is coming up.
+    pub fn switch_on(&self) -> bool {
+        match self.busy.as_deref() {
+            Some(STOPPING) => false,
+            Some(_) => true,
+            None => self.running,
+        }
     }
 
     /// The tile's status line.
@@ -120,7 +134,7 @@ impl State {
         match &self.busy {
             Some(b) => b.clone(),
             None if self.running => format!("Serving {base}"),
-            None => "Server not answering; bricolo restarts it".into(),
+            None => "Server down. Turn it on to start it".into(),
         }
     }
 }
@@ -168,8 +182,8 @@ mod tests {
     fn polls_log_changes_and_clear_the_restart() {
         let mut s = State::default();
         assert_eq!(s.polled(false), None);
-        assert!(s.begin_restart());
-        assert!(!s.begin_restart());
+        assert!(s.begin(RESTARTING));
+        assert!(!s.begin(STOPPING));
         assert_eq!(s.polled(false), None);
         assert_eq!(s.busy.as_deref(), Some(RESTARTING));
         assert_eq!(s.polled(true), Some("server up"));
@@ -179,13 +193,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_ends_when_the_server_goes_down() {
+        let mut s = State::default();
+        s.polled(true);
+        assert!(s.switch_on());
+        assert!(s.begin(STOPPING));
+        assert!(!s.switch_on());
+        // Still up: the stop is under way.
+        s.polled(true);
+        assert_eq!(s.busy.as_deref(), Some(STOPPING));
+        s.polled(false);
+        assert_eq!(s.busy, None);
+        assert!(!s.switch_on());
+        // A start shows the switch on before the server answers.
+        assert!(s.begin(STARTING));
+        assert!(s.switch_on());
+        s.polled(false);
+        assert_eq!(s.busy.as_deref(), Some(STARTING));
+        s.polled(true);
+        assert_eq!(s.busy, None);
+    }
+
+    #[test]
     fn status_line() {
         let base = "http://127.0.0.1:3080";
         let mut s = State::default();
-        assert_eq!(s.status(base), "Server not answering; bricolo restarts it");
+        assert_eq!(s.status(base), "Server down. Turn it on to start it");
         s.polled(true);
         assert_eq!(s.status(base), "Serving http://127.0.0.1:3080");
-        s.begin_restart();
+        s.begin(RESTARTING);
         assert_eq!(s.status(base), RESTARTING);
     }
 

@@ -43,6 +43,8 @@ pub struct Options {
     /// Plugins turned off in the hub. They are not started; see
     /// [`Runtime::set_enabled`].
     pub disabled: BTreeSet<String>,
+    /// Sidecars turned off; they are not started.
+    pub disabled_sidecars: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Options {
@@ -52,6 +54,7 @@ impl std::fmt::Debug for Options {
             .field("other_events", &self.other_events.is_some())
             .field("desktop", &self.desktop)
             .field("disabled", &self.disabled)
+            .field("disabled_sidecars", &self.disabled_sidecars)
             .finish()
     }
 }
@@ -132,6 +135,7 @@ impl Runtime {
                 data_dir: paths.plugin_data_root(),
                 logs_dir: Some(paths.logs_dir()),
                 sidecars: node.sidecars.clone(),
+                disabled_sidecars: options.disabled_sidecars.clone(),
                 tts: node.tts.clone(),
                 speech: node.speech.clone(),
                 mic: node.mic.clone(),
@@ -173,6 +177,24 @@ impl Runtime {
     /// This node's own providers, without routing.
     pub fn local_providers(&self) -> &Providers {
         &self.local
+    }
+
+    /// `node.toml` as it was read at start. `[tts]` and `[speech]` keep
+    /// the server they named then.
+    pub fn node_config(&self) -> &NodeConfig {
+        &self.node
+    }
+
+    /// Each loaded plugin's `[http] allow`, by plugin name.
+    pub async fn http_allows(&self) -> BTreeMap<String, Vec<String>> {
+        self.slots
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(name, slot)| {
+                Some((name.clone(), slot.spec.as_ref()?.caller.http.clone()))
+            })
+            .collect()
     }
 
     async fn load_all(&self) {

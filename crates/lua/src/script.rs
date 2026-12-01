@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bricolo_providers::log::Level;
 use bricolo_providers::ui::UiEvent;
 use bricolo_providers::{Caller, ProviderEvent, Providers};
 use futures_util::StreamExt;
@@ -161,7 +162,7 @@ impl Live {
                 callbacks.get(stdlib::release_key(id))?,
                 id.as_str().into_lua_multi(lua)?,
             ),
-            ProviderEvent::Ui(e) => ui_callback(lua, &callbacks, e)?,
+            ProviderEvent::Ui(e) => ui_callback(lua, &callbacks, e, &self.ctx)?,
             ProviderEvent::App(e) => (
                 callbacks.get(stdlib::APP_WATCH)?,
                 stdlib::AsTable(e.clone()).into_lua_multi(lua)?,
@@ -205,18 +206,38 @@ fn ui_callback(
     lua: &Lua,
     callbacks: &Table,
     event: &UiEvent,
+    ctx: &Ctx,
 ) -> mlua::Result<(Option<Function>, MultiValue)> {
     let once = |id: &str| -> mlua::Result<Option<Function>> {
         let func = callbacks.get(ui_panel_key(id))?;
         callbacks.set(ui_panel_key(id), Nil)?;
         Ok(func)
     };
+    // A tile event with nowhere to go says so, instead of a switch that
+    // flips in the hub while the script never hears of it.
+    let handler = |key: &str, name: &str, what: &str, id: &str| -> mlua::Result<Option<Function>> {
+        let func: Option<Function> = callbacks.get(key)?;
+        if func.is_none() {
+            // In the script's own log, so its Health tab shows it.
+            ctx.providers.log.write(
+                &ctx.caller.plugin,
+                Level::Warn,
+                &format!(
+                    "{what} {id} used, but the tile has no {name}: pass one to bricolo.ui.set_tile"
+                ),
+            );
+        }
+        Ok(func)
+    };
     Ok(match event {
         UiEvent::Switch { id, on } => (
-            callbacks.get(UI_SWITCH)?,
+            handler(UI_SWITCH, "on_switch", "switch", id)?,
             (id.as_str(), *on).into_lua_multi(lua)?,
         ),
-        UiEvent::Button { id } => (callbacks.get(UI_BUTTON)?, id.as_str().into_lua_multi(lua)?),
+        UiEvent::Button { id } => (
+            handler(UI_BUTTON, "on_button", "button", id)?,
+            id.as_str().into_lua_multi(lua)?,
+        ),
         UiEvent::Choice { panel, index } => {
             let choices: Option<Table> = callbacks.get(ui_choices_key(panel))?;
             callbacks.set(ui_choices_key(panel), Nil)?;

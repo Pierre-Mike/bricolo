@@ -223,13 +223,15 @@ pub async fn follow(socket: &Path, on: impl FnMut(NodeEvent)) {
 
 /// The requests the hub may send. Anything else from the webview is
 /// refused, so a bug in the page cannot reach `call`.
-pub const ALLOWED: [&str; 16] = [
+pub const ALLOWED: [&str; 18] = [
     "status",
     "reload",
     "reload-script",
     "enable",
     "disable",
     "restart-sidecar",
+    "wake-sidecar",
+    "sleep-sidecar",
     "ui-action",
     "fire",
     "set-hotkey",

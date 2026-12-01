@@ -44,6 +44,7 @@ use crate::caller::Caller;
 use crate::echo::EchoReference;
 use crate::error::CallError;
 use crate::http::client;
+use crate::sidecar::SidecarWaker;
 
 /// Chunks longer than this are split, as in `lib/tts_core.lua`.
 pub const MAX_CHUNK: usize = 220;
@@ -179,8 +180,13 @@ pub struct TtsConfig {
 /// How one chunk becomes sound.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
-    /// pocket-tts at `url`, then `player <wav path>`.
-    Http { url: String, player: Vec<String> },
+    /// pocket-tts at `url`, then `player <wav path>`. With `sidecars`, a
+    /// sleeping sidecar on `url` wakes for each chunk.
+    Http {
+        url: String,
+        player: Vec<String>,
+        sidecars: SidecarWaker,
+    },
     /// `say [-v voice]`, the text on stdin.
     Say { program: String },
     /// `spd-say -w [-y voice] -- <text>`.
@@ -362,7 +368,12 @@ async fn speak_one(
     echo: Option<&EchoReference>,
 ) -> Result<(), String> {
     match engine {
-        Engine::Http { url, player } => {
+        Engine::Http {
+            url,
+            player,
+            sidecars,
+        } => {
+            let _in_use = sidecars.using(url).await;
             let wav = synthesize(url, &item.text, item.voice.as_deref()).await?;
             let (program, args) = player.split_first().ok_or("no player configured")?;
             if let Some(echo) = echo {
@@ -635,6 +646,7 @@ mod tests {
             Engine::Http {
                 url,
                 player: player(&log, "0"),
+                sidecars: SidecarWaker::default(),
             },
             &config,
         );
@@ -675,6 +687,7 @@ mod tests {
             Engine::Http {
                 url,
                 player: player(&log, "0"),
+                sidecars: SidecarWaker::default(),
             },
             &TtsConfig::default(),
         );
@@ -694,6 +707,7 @@ mod tests {
             Engine::Http {
                 url,
                 player: player(&log, "5"),
+                sidecars: SidecarWaker::default(),
             },
             &TtsConfig {
                 max_chunk: Some(20),

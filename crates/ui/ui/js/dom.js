@@ -19,15 +19,20 @@ export function h(tag, props = {}, ...children) {
   return el;
 }
 
-// An on/off switch. `onchange` gets the new value.
-export function toggle(on, onchange, label) {
+// An on/off switch. `onchange` gets the new value. `focus` keeps the
+// keyboard on it across re-renders (hub.js keepingFocus); `busy` marks a
+// change the app has not confirmed yet.
+export function toggle(on, onchange, label, { focus, busy = false } = {}) {
   const input = h("input", {
     type: "checkbox",
+    role: "switch",
     checked: on,
     "aria-label": label,
+    "aria-busy": busy ? "true" : null,
+    "data-focus": focus,
     onchange: (e) => onchange(e.target.checked),
   });
-  return h("label", { class: "switch" }, input, h("span", { class: "slider" }));
+  return h("label", { class: busy ? "switch busy" : "switch" }, input, h("span", { class: "slider" }));
 }
 
 export function badge(text, kind = "") {

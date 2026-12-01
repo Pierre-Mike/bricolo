@@ -1,6 +1,6 @@
 name = "dsh"
 version = "0.1.0"
-description = "A hub tile for the DeepSeek Harness web server (the dsh sidecar): open its web UI with the login token, or restart it."
+description = "A hub tile for the DeepSeek Harness web server (the dsh sidecar): open its web UI with the login token, turn it on or off, or restart it."
 # Standard library interfaces the component imports. `bricolo check` fails if
 # the component imports one that is not listed here.
 imports = ["log", "timer", "ui", "http", "app", "shell", "disk"]
@@ -10,7 +10,8 @@ permissions = ["disk:read:~/.local/share/bricolo/logs/sidecar-dsh.log"]
 # The built component, relative to this folder. Only `bricolo install` reads it.
 wasm = "target/wasm32-wasip2/release/dsh.wasm"
 
-# `bricolo sidecar restart dsh` restarts the server.
+# `bricolo sidecar start|stop|restart dsh` turns the server on, off, or
+# restarts it.
 [shell]
 allow = ["/Users/me/Applications/bricolo.app/Contents/Helpers/bricolo.app/Contents/MacOS/bricolo"]
 

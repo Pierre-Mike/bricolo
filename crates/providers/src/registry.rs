@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use crate::secrets::SecretsProvider;
 use crate::selection::SelectionProvider;
 use crate::sensors::Sensors;
 use crate::shell::{LocalShell, ShellProvider};
-use crate::sidecar::{SidecarConfig, Sidecars};
+use crate::sidecar::{SidecarConfig, SidecarWaker, Sidecars};
 use crate::speech::{HttpSpeech, NoSpeech, SpeechConfig, SpeechProvider};
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use crate::system::NoSystem;
@@ -132,6 +132,9 @@ pub struct LocalOptions {
     pub logs_dir: Option<PathBuf>,
     /// `[sidecars.<name>]` from `node.toml`.
     pub sidecars: BTreeMap<String, SidecarConfig>,
+    /// Sidecars turned off in the hub or with `bricolo sidecar stop`; they are
+    /// not started.
+    pub disabled_sidecars: BTreeSet<String>,
     pub tts: TtsConfig,
     pub speech: SpeechConfig,
     /// `[mic]` from `node.toml`.
@@ -173,10 +176,12 @@ impl Providers {
     /// The providers of this node. Starts the sidecars. Must be called
     /// inside a Tokio runtime.
     pub fn local(options: LocalOptions, sink: EventSink) -> Self {
-        let sidecars = Arc::new(Sidecars::start(
+        let sidecars = Arc::new(Sidecars::start_except(
             options.sidecars.clone(),
             options.logs_dir.clone(),
+            options.disabled_sidecars.clone(),
         ));
+        let waker = SidecarWaker::new(sidecars.clone());
         // What the speech queue plays, for the microphone to subtract.
         let echo = options
             .mic
@@ -188,7 +193,11 @@ impl Providers {
             Some(url) => {
                 let player = options.tts.player.clone().unwrap_or_else(default_player);
                 Arc::new(QueueTts::with_echo(
-                    Engine::Http { url, player },
+                    Engine::Http {
+                        url,
+                        player,
+                        sidecars: waker.clone(),
+                    },
                     &options.tts,
                     echo.clone(),
                 ))
@@ -200,10 +209,10 @@ impl Providers {
         };
         let speech: Arc<dyn SpeechProvider> =
             match options.server(&options.speech.url, &options.speech.sidecar) {
-                Some(url) => Arc::new(HttpSpeech::new(
-                    url,
-                    std::env::temp_dir().join("bricolo-speech"),
-                )),
+                Some(url) => Arc::new(
+                    HttpSpeech::new(url, std::env::temp_dir().join("bricolo-speech"))
+                        .with_sidecars(waker.clone()),
+                ),
                 None => Arc::new(NoSpeech),
             };
         let sink_for_files = sink.clone();
@@ -235,7 +244,7 @@ impl Providers {
             app: desktop.app,
             notify: desktop.notify,
             shell: Arc::new(LocalShell::default()),
-            http: Arc::new(LocalHttp),
+            http: Arc::new(LocalHttp::new(waker)),
             ui,
             keyboard: desktop.keyboard,
             mic,

@@ -1,0 +1,42 @@
+name = "mic-say"
+version = "0.1.0"
+description = "Speaks what you type into a microphone device you pick (BlackHole by default), or into all devices, so a call hears it."
+# Standard library interfaces the component imports. `bricolo check` fails if
+# the component imports one that is not listed here.
+imports = ["log", "hotkey", "ui", "shell", "kv"]
+# The built component, relative to this folder. Only `bricolo install` reads it.
+wasm = "target/wasm32-wasip2/release/mic_say.wasm"
+
+[shell]
+allow = ["/usr/bin/say"]
+
+# Defaults passed to init as JSON. Override them in node.toml under
+# [plugins.mic-say].
+[settings]
+chord = "ctrl+alt+cmd+m"
+# Opens the list of output devices to pick from.
+devices_chord = "ctrl+alt+cmd+shift+m"
+# The output device `say -a` plays into. Empty means the system output,
+# "*" every device at once. A device picked in the hub replaces it.
+device = "BlackHole 2ch"
+# A `say -v` voice, such as "Samantha". Empty means the system voice.
+voice = ""
+# Words per minute; 0 keeps the voice's rate.
+rate = 0
+chunk_chars = 400
+
+# How the hub's Settings tab shows these.
+[settings_ui.device]
+label = "Output device"
+help = "A virtual mic such as BlackHole 2ch. `say -a '?'` lists the devices. Empty plays on the system output, * on every device. The card's Output button picks one too."
+
+[settings_ui.voice]
+label = "Voice"
+help = "A `say -v '?'` voice name. Empty uses the system voice."
+
+[settings_ui.rate]
+label = "Words per minute"
+help = "0 keeps the voice's own rate."
+
+[settings_ui.chunk_chars]
+hidden = true

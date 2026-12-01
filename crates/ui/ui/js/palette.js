@@ -3,6 +3,7 @@
 
 import { openApp } from "./apps.js";
 import { chordLabel, shortcutName } from "./chord.js";
+import { sendButton, sendSwitch } from "./controls.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 import { actions, apps } from "./store.js";
@@ -17,11 +18,11 @@ function entries() {
         icon: "power",
         what: sw.label || sw.id,
         hint: a.label,
-        run: () => actions.send({ cmd: "ui-action", action: { kind: "switch", owner: a.owner, id: sw.id, on: !sw.on } }),
+        run: () => sendSwitch(a.owner, sw.id, !sw.on),
       });
     }
     for (const b of a.tile?.buttons ?? []) {
-      out.push({ verb: "Run", icon: "play", what: b.label || b.id, hint: a.label, run: () => actions.send({ cmd: "ui-action", action: { kind: "button", owner: a.owner, id: b.id } }) });
+      out.push({ verb: "Run", icon: "play", what: b.label || b.id, hint: a.label, run: () => sendButton(a.owner, b.id) });
     }
     if (a.kind === "plugin") {
       for (const [id, chord] of Object.entries(a.item.hotkeys ?? {})) {

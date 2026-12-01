@@ -25,6 +25,7 @@ Every app is a plugin.
 | keystroke-typer | none |
 | lmstudio | none |
 | mac-status | none |
+| mic-say | none; runs `/usr/bin/say -a "BlackHole 2ch"` |
 | noseguard | `noseguard` (8802) |
 | ovis-ocr | `ovis-ocr` (8797) |
 | password-typer | `touch-id` (8804) |

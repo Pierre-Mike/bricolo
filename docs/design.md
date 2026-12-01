@@ -547,6 +547,7 @@ cwd = "~"                                      # optional
 port = 8765
 health_url = "http://127.0.0.1:8765/health"   # optional, this is the default
 startup_secs = 180                             # optional, default 120
+idle_secs = 600                                # optional: sleep after 10 minutes unused
 env = { STT_ENGINE = "parakeet", STT_MODEL = "…", STT_PORT = "8765" }
 
 [sidecars.pocket-en]
@@ -583,7 +584,7 @@ One Tokio task supervises each sidecar:
 4. If the process exits, wait and start it again. The wait starts at 1 s and doubles up to 60 s. A sidecar that ran for 60 s before dying restarts after 1 s.
 5. On shutdown, after the plugins stop, send SIGTERM to the group, then SIGKILL after 3 s.
 
-The states are `starting`, `ready`, `unhealthy` (was ready, now fails its check, still running), `restarting` and `stopped`. `startup_secs` only sets when a slow start gets an error line in the status; the node does not kill a sidecar that is still loading its model. `bricolo status` shows each sidecar's state, pid, port, restarts and last error. The error stays after a recovery.
+The states are `starting`, `ready`, `unhealthy` (was ready, now fails its check, still running), `restarting`, `asleep` (with `idle_secs`; see "Sleeping sidecars" in the implementation notes) and `stopped`. `startup_secs` only sets when a slow start gets an error line in the status; the node does not kill a sidecar that is still loading its model. `bricolo status` shows each sidecar's state, pid, port, restarts and last error. The error stays after a recovery.
 
 #### Speech
 
@@ -946,6 +947,24 @@ Not done in phase 6:
 - `bricolo pack` does not bundle sidecars, and `bricolo install` does not register them. A sidecar runs outside any sandbox, so installing one from a release would need its own review step.
 - `[tts]` and `[speech]` changes still need a node restart.
 - The hub shows sidecars but cannot add or remove them.
+
+Turning sidecars off (added 2026-11-25):
+
+- Before this, a sidecar had no off state short of `bricolo sidecar remove`, and turning off a plugin such as dsh, a tile that only shows and restarts its sidecar, left the server running with no way to stop it.
+- A sidecar's lifecycle does not follow its plugins. The node cannot tell who calls a sidecar: peers reach `[speech]` and `[tts]` sidecars through the mesh, and the MCP gateway serves the whole mesh, so stopping a sidecar when a local plugin goes off could break another node. Only the user turns a sidecar off.
+- `Sidecars::set_enabled` stops a sidecar's supervisor and waits for its process, keeping the entry in state `stopped` with `disabled` set; turning it on starts a new supervisor. The off names live in `Sidecars` apart from the entries, so a reload, a changed config, or removing and adding back the same name does not start it. `Sidecars::start_except` leaves them off at start, through `LocalOptions::disabled_sidecars` and the runtime's `Options::disabled_sidecars`.
+- `state.toml` gained `disabled_sidecars`; `enable` and `disable` take `"sidecar"`. `bricolo sidecar stop` and `start` send them, or edit `state.toml` when no node runs.
+- Each sidecar in the status has `used_by`: `capabilities` (`speech` or `tts` when that section names it, from `node.toml` as read at start), `plugins` (whose `[http] allow` names `127.0.0.1`, `localhost` or `[::1]` with its port; scripts have no allow list, so they never show), and `peers` (that called one of those capabilities here in the last 24 hours). The mesh records the last call per peer and capability as `served` in each peer's status, since this node started.
+- The dsh plugin's tile gained a Server switch that runs `bricolo sidecar stop dsh` or `start dsh` through its existing `[shell]` grant.
+
+Sleeping sidecars (added 2026-11-29):
+
+- A sidecar that loads a large model holds gigabytes of RAM whether or not anything calls it. `idle_secs` lets one free that memory between uses. The cost is a slow first call while the model loads again.
+- A sidecar with `idle_secs` starts in state `asleep`, with no process. Its supervisor waits for a wake, a restart or the node stopping. Once it is `ready` (or `unhealthy`) and no call has reached it for `idle_secs`, the supervisor stops its process the way `stop` would, and it is `asleep` again. Its restart count does not change.
+- The node only sees calls that go through it. `Sidecars::using(url)` matches a URL on `127.0.0.1`, `localhost` or `[::1]` to a sidecar by port, counts the call in flight, wakes the sidecar if it sleeps, and waits until it is ready or `startup_secs` pass. It returns a guard: the sidecar does not sleep while any guard lives, and the guard records the last use when it drops. `LocalHttp`, the `tts` HTTP engine and `HttpSpeech` each hold a `SidecarWaker` and call it around every request. So the `http` capability, `speech` and `tts` wake the sidecar, including calls from peers. A browser or another program on the port does not.
+- A call counts itself busy before it reads the state. The supervisor marks the sidecar `asleep` before it checks that nothing is busy, and goes back to the old state if something is. A call that starts while the sidecar goes to sleep therefore either sees `asleep` and wakes it again, or keeps it awake.
+- An always-on sidecar behaves as before: `using` returns at once, and a call to one that is still `starting` fails as `unavailable`, so the router falls back.
+- `bricolo sidecar wake <name>` (control `wake-sidecar`, and the Wake button in the hub's Sidecars view) wakes one ahead of a call and restarts its idle time. `bricolo sidecar sleep <name>` (control `sleep-sidecar`, the Sleep button) puts any sidecar that is on to sleep at once, through a `sleep` notify that the supervisor also listens for during a backoff. It works without `idle_secs`: a call to a sleeping always-on sidecar wakes it and waits like any other, and once awake it stays up. The sleep is not saved, so a node restart starts an always-on sidecar again; Turn off is the lasting choice. The hub's on/off switch became Turn off and Turn on buttons beside Sleep or Wake and Restart, which keep only their icons in a narrow table. `bricolo sidecar add --idle-secs N` writes the key and refuses 0. The status carries `idle_secs` when it is set, and Home does not list an `asleep` sidecar as needing attention.
 
 ### Phase 7: the audio capability
 

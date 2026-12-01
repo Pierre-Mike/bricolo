@@ -2,7 +2,8 @@
 // done, what needs attention, the switches you pinned, and every widget.
 
 import { openApp } from "./apps.js";
-import { badge, emptyState, h, toggle } from "./dom.js";
+import { controlSwitch } from "./controls.js";
+import { badge, emptyState, h } from "./dom.js";
 import { icon } from "./icons.js";
 import { actions, apps, model, pinKey, prefs, savePrefs } from "./store.js";
 import { widgetBody } from "./widget.js";
@@ -76,7 +77,7 @@ function problems() {
     }
   }
   for (const s of model.status?.sidecars ?? []) {
-    if (s.state === "ready" || s.state === "stopped" || (s.state === "starting" && !s.error)) continue;
+    if (s.state === "ready" || s.state === "stopped" || s.state === "asleep" || (s.state === "starting" && !s.error)) continue;
     out.push({
       level: s.state === "unhealthy" ? "warn" : "err",
       who: `sidecar ${s.name}`,
@@ -264,7 +265,7 @@ export function renderHome() {
               "div",
               { class: "pin-card" },
               h("div", { class: "grow" }, h("div", {}, sw.label || sw.id), h("button", { class: "linkish", onclick: () => openApp(a.key, "controls") }, a.label)),
-              toggle(sw.on, (on) => actions.send({ cmd: "ui-action", action: { kind: "switch", owner: a.owner, id: sw.id, on } }), sw.label || sw.id),
+              controlSwitch(a.owner, sw, "home"),
             ),
           ),
         )

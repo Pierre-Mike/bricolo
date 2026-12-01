@@ -22,6 +22,7 @@ use crate::caller::Caller;
 use crate::disk::{authorize, home};
 use crate::error::CallError;
 use crate::http::client;
+use crate::sidecar::SidecarWaker;
 
 /// The server's own limit is 60 s per batch job.
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -67,6 +68,7 @@ pub struct HttpSpeech {
     pub url: String,
     pub scratch: PathBuf,
     next: AtomicU64,
+    sidecars: SidecarWaker,
 }
 
 impl HttpSpeech {
@@ -75,11 +77,19 @@ impl HttpSpeech {
             url: url.into(),
             scratch,
             next: AtomicU64::new(1),
+            sidecars: SidecarWaker::default(),
         }
+    }
+
+    /// Wakes a sleeping sidecar on `url` for each transcription.
+    pub fn with_sidecars(mut self, sidecars: SidecarWaker) -> Self {
+        self.sidecars = sidecars;
+        self
     }
 
     async fn post(&self, path: String) -> Result<String, CallError> {
         let endpoint = format!("{}/transcribe", self.url.trim_end_matches('/'));
+        let _in_use = self.sidecars.using(&self.url).await;
         let answer =
             tokio::task::spawn_blocking(move || client::post(&endpoint, &[], &path, TIMEOUT))
                 .await

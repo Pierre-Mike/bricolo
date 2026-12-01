@@ -1387,7 +1387,7 @@ In a script:
 
 | Call | Returns | Notes |
 |---|---|---|
-| `bricolo.ui.set_tile{title=, status=, switches=, buttons=, on_switch=, on_button=}` | `true` | Sets or replaces this script's tile in the hub. A switch is `{id, label, on}`, a button `{id, label}`. `on_switch(id, on)` runs when the user toggles a switch, `on_button(id)` when they press a button. |
+| `bricolo.ui.set_tile{title=, status=, switches=, buttons=, on_switch=, on_button=}` | `true` | Sets or replaces this script's tile in the hub. A switch is `{id, label, on}`, a button `{id, label}`. `on_switch(id, on)` runs when the user toggles a switch, `on_button(id)` when they press a button. A call without `on_switch` or `on_button` keeps the ones given before, so a timer can refresh `status` alone; `false` removes one. A switch or button with no handler logs a warning. |
 | `bricolo.ui.clear_tile()` | `true` | Removes the tile. |
 | `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=}}}` | `true` | Sets or replaces this script's widget in the hub's Widgets view: display only, up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set; `gauges` is optional. Only for values worth a glance; controls go in the tile. |
 | `bricolo.ui.clear_widget()` | `true` | Removes the widget. |

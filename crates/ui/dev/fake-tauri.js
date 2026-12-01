@@ -468,6 +468,24 @@
 
       case "enable":
       case "disable": {
+        if (req.sidecar && !req.plugin && !req.script) {
+          const s = sidecars.find((x) => x.name === req.sidecar);
+          if (!s) return { error: `no sidecar named ${req.sidecar} in node.toml` };
+          const on = cmd === "enable";
+          s.disabled = !on;
+          s.state = on ? "starting" : "stopped";
+          s.pid = null;
+          log(`sidecar:${s.name}`, "info", on ? "turned on" : "turned off");
+          if (on) {
+            setTimeout(() => {
+              s.state = "ready";
+              s.pid = 48000 + Math.floor(Math.random() * 2000);
+              changed.status();
+            }, 1500);
+          }
+          changed.status();
+          return { enabled: on, status: s };
+        }
         const o = owner(req);
         if (!o) return { error: "name either a plugin or a script" };
         if (!o.item) return { error: `no ${o.kind} named ${o.name}` };
@@ -500,6 +518,34 @@
         }, 1500);
         changed.status();
         return { restarting: s.name };
+      }
+
+      case "wake-sidecar": {
+        const s = sidecars.find((x) => x.name === req.sidecar);
+        if (!s) return { error: `no sidecar named ${req.sidecar} in node.toml` };
+        if (s.disabled) return { error: `${s.name} is turned off; bricolo sidecar start ${s.name}` };
+        if (s.state !== "asleep") return { waking: s.name };
+        s.state = "starting";
+        log(`sidecar:${s.name}`, "info", "waking");
+        setTimeout(() => {
+          s.state = "ready";
+          s.pid = 48000 + Math.floor(Math.random() * 2000);
+          log(`sidecar:${s.name}`, "info", `ready on 127.0.0.1:${s.port}`);
+          changed.status();
+        }, 1500);
+        changed.status();
+        return { waking: s.name };
+      }
+
+      case "sleep-sidecar": {
+        const s = sidecars.find((x) => x.name === req.sidecar);
+        if (!s) return { error: `no sidecar named ${req.sidecar} in node.toml` };
+        if (s.disabled) return { error: `${s.name} is turned off` };
+        s.state = "asleep";
+        s.pid = null;
+        log(`sidecar:${s.name}`, "info", "sleep requested");
+        changed.status();
+        return { sleeping: s.name };
       }
 
       case "ui-action": {
@@ -640,7 +686,7 @@
   // The commands bricolo-ui registers
 
   // crates/ui/src/client.rs ALLOWED: what a page may send.
-  const ALLOWED = new Set(["status", "reload", "reload-script", "enable", "disable", "restart-sidecar", "ui-action", "fire", "set-hotkey", "library", "permissions", "open-settings", "restart-node", "settings", "set-settings", "mcp-connect"]);
+  const ALLOWED = new Set(["status", "reload", "reload-script", "enable", "disable", "restart-sidecar", "wake-sidecar", "sleep-sidecar", "ui-action", "fire", "set-hotkey", "library", "permissions", "open-settings", "restart-node", "settings", "set-settings", "mcp-connect"]);
 
   function panelFor(kind) {
     const f = F.panels[kind];

@@ -7,21 +7,35 @@ import { chordLabel, hotkeyChip, hotkeyErrors, shortcutName } from "./chord.js";
 import { badge, commands, emptyState, h, toggle } from "./dom.js";
 import { icon } from "./icons.js";
 import { actions, apps, findApp, health, mainSwitch, model, pinKey, prefs, savePrefs, view } from "./store.js";
+import { busyButton, controlButton, controlSwitch } from "./controls.js";
 import { widgetBody } from "./widget.js";
 
-const act = (action) => actions.send({ cmd: "ui-action", action });
-
-// A switch that does not open the card it sits on.
-function quietToggle(on, onchange, label) {
-  return h("span", { class: "stop", onclick: (e) => e.stopPropagation() }, toggle(on, onchange, label));
+// A switch that does not open the card it sits on, by click or by key.
+function switchFor(a, sw, where) {
+  const stop = (e) => e.stopPropagation();
+  return h("span", { class: "stop", onclick: stop, onkeydown: stop }, controlSwitch(a.owner, sw, where));
 }
 
-function switchFor(a, sw) {
-  return quietToggle(sw.on, (on) => act({ kind: "switch", owner: a.owner, id: sw.id, on }), sw.label || sw.id);
+// How an app's state reads, in words, wherever it shows.
+export function stateText(a) {
+  const state = a.item.state;
+  if (state === "disabled") return "Off";
+  if (state === "stopped") return "Stopped";
+  if (health(a) === "err") return "Failed";
+  return a.item.error ? "Running, with a warning" : "Running";
 }
 
 export function dot(a) {
-  return h("span", { class: `dot ${health(a)}` });
+  return h("span", { class: `dot ${health(a)}`, role: "img", "aria-label": stateText(a) });
+}
+
+// Turn on or off, and Reload, for the drawer's head and Health.
+function enableRequest(a) {
+  return { cmd: a.item.state !== "disabled" ? "disable" : "enable", [a.kind]: a.item.name };
+}
+
+function reloadRequest(a) {
+  return a.kind === "plugin" ? { cmd: "reload", plugin: a.item.name } : { cmd: "reload-script", script: a.item.name };
 }
 
 // One line under the name: what the app says, else its error, else its
@@ -35,7 +49,7 @@ function glance(a) {
   if (a.tile?.status_text) return h("p", { class: "glance" }, a.tile.status_text);
   const row = a.widget?.gauges?.[0] ?? a.widget?.rows?.[0];
   if (row) return h("p", { class: "glance" }, h("span", { class: "meta" }, `${row.label} `), h("b", {}, row.value));
-  if (a.item.state !== "running") return h("p", { class: "glance meta" }, a.item.state);
+  if (a.item.state !== "running") return h("p", { class: "glance meta" }, stateText(a));
   return null;
 }
 
@@ -43,6 +57,7 @@ function appCard(a) {
   const main = mainSwitch(a.tile);
   const hotkeys = Object.values(a.item.hotkeys ?? {});
   const controls = (a.tile?.switches.length ?? 0) + (a.tile?.buttons.length ?? 0);
+  const unsaved = Object.keys(view.drafts[a.item.name] ?? {}).length;
   return h(
     "article",
     {
@@ -51,8 +66,14 @@ function appCard(a) {
       // Re-renders give the keyboard back to this card (hub.js keepingFocus).
       "data-focus": `card:${a.key}`,
       tabindex: "0",
+      "aria-label": `${a.label}, ${stateText(a)}`,
+      "aria-haspopup": "dialog",
       onclick: () => openApp(a.key),
-      onkeydown: (e) => e.key === "Enter" && openApp(a.key),
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+        e.preventDefault();
+        openApp(a.key);
+      },
     },
     h(
       "div",
@@ -64,13 +85,14 @@ function appCard(a) {
         h("span", { class: "name" }, a.label),
         a.kind === "script" ? h("span", { class: "kind-icon", title: "Lua script" }, icon("script", { size: 13 })) : null,
       ),
-      main ? h("span", { class: "switch-label" }, main.label || main.id, switchFor(a, main)) : null,
+      main ? h("span", { class: "switch-label", title: main.label || main.id }, h("span", { class: "switch-text" }, main.label || main.id), switchFor(a, main, "card")) : null,
     ),
     glance(a) ?? h("p", { class: "glance meta" }, "Running"),
-    hotkeys.length || controls > (main ? 1 : 0)
+    hotkeys.length || controls > (main ? 1 : 0) || unsaved
       ? h(
           "div",
           { class: "card-foot" },
+          unsaved ? h("span", { class: "unsaved", title: "Settings changed but not saved" }, `${unsaved} unsaved`) : null,
           hotkeys.slice(0, 3).map((chord) => h("kbd", {}, chordLabel(chord))),
           hotkeys.length > 3 ? h("span", { class: "meta" }, `+${hotkeys.length - 3}`) : null,
           controls > (main ? 1 : 0)
@@ -92,6 +114,8 @@ export function renderApps() {
       "button",
       {
         class: view.kind === kind ? "on" : "",
+        "aria-pressed": String(view.kind === kind),
+        "data-focus": `seg:${kind}`,
         onclick: () => {
           view.kind = kind;
           actions.render();
@@ -109,23 +133,38 @@ export function renderApps() {
       h("input", {
         type: "search",
         placeholder: "Filter apps",
+        "aria-label": "Filter apps",
         value: view.filter,
         "data-focus": "apps-filter",
         oninput: (e) => {
+          // Mid-accent (option+e on macOS) the field must not be replaced.
+          if (e.isComposing) return;
           view.filter = e.target.value;
           actions.render();
         },
+        oncompositionend: (e) => {
+          view.filter = e.target.value;
+          actions.render();
+        },
+        onkeydown: (e) => {
+          // Esc empties the filter first; only an empty one lets Esc hide the hub.
+          if (e.key === "Escape" && view.filter) {
+            e.stopPropagation();
+            view.filter = "";
+            actions.render();
+          }
+        },
       }),
-      h("div", { class: "seg" }, seg("all", "All"), seg("plugin", "Plugins"), seg("script", "Scripts")),
+      h("div", { class: "seg", role: "group", "aria-label": "Show" }, seg("all", "All"), seg("plugin", "Plugins"), seg("script", "Scripts")),
     ),
     list.length
       ? h("div", { class: "app-grid", onkeydown: moveInGrid }, list.map(appCard))
       : apps().length
         ? emptyState({
             icon: "search",
-            title: view.kind === "all" ? "No app matches" : `No ${view.kind}s match`,
+            title: view.filter ? "Nothing matches" : `No ${view.kind}s`,
             text: view.filter
-              ? `No ${view.kind === "all" ? "app" : view.kind} is called “${view.filter}”.`
+              ? `No ${view.kind === "all" ? "app" : view.kind}'s name or status mentions “${view.filter}”. Esc clears the filter.`
               : `This node runs no ${view.kind}s.`,
           })
         : emptyState({
@@ -184,13 +223,14 @@ function moveInGrid(e) {
   cards[Math.min(cards.length - 1, Math.max(0, at + delta))].focus();
 }
 
-// Tab keys: ← and → move along the drawer's tabs.
+// Tab keys: ← and → move along the drawer's tabs, Home and End to the ends.
 function moveTab(e, a) {
-  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-  if (!step) return;
-  e.preventDefault();
   const keys = TABS.map(([key]) => key);
-  const next = keys[(keys.indexOf(view.tab) + step + keys.length) % keys.length];
+  const at = keys.indexOf(view.tab);
+  const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: keys.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  const next = keys[(to + keys.length) % keys.length];
   view.tab = next;
   if (next === "settings") loadSettings(a);
   actions.render();
@@ -208,29 +248,43 @@ const TABS = [
 export function renderDrawer() {
   const root = document.getElementById("drawer-root");
   const a = view.open ? findApp(view.open) : null;
+  // While the drawer is open, the hub behind it takes no clicks or keys.
+  for (const behind of document.querySelectorAll("body > .sidebar, body > main")) behind.inert = !!a;
   if (!a) {
     view.open = null;
     root.replaceChildren();
     delete root.dataset.open;
+    delete root.dataset.tab;
     return;
   }
   const main = mainSwitch(a.tile);
   const settings = view.settings[a.item.name];
+  const drafts = Object.keys(view.drafts[a.item.name] ?? {}).length;
   const counts = {
     controls: (a.tile?.switches.length ?? 0) + (a.tile?.buttons.length ?? 0) || null,
-    settings: settings?.settings?.filter((s) => !s.hidden).length || null,
+    settings: drafts ? "•" : settings?.settings?.filter((s) => !s.hidden).length || null,
     shortcuts: Object.keys(a.item.hotkeys ?? {}).length || null,
     health: health(a) === "err" ? "!" : health(a) === "warn" ? "!w" : null,
   };
+  const countLabel = (key, n) =>
+    n === "!" ? "needs attention" : n === "!w" ? "has a warning" : n === "•" ? `${drafts} unsaved` : `${n} ${key === "settings" ? "settings" : key}`;
   // Only a drawer that just opened slides in; re-renders keep it still.
   const opening = root.dataset.open !== a.key;
+  const sameTab = !opening && root.dataset.tab === view.tab;
+  // A re-render keeps where the user had scrolled, in the tab and in its log.
+  const scroll = sameTab ? root.querySelector(".drawer-body")?.scrollTop ?? 0 : 0;
+  const oldTail = sameTab ? root.querySelector("[data-tail]") : null;
+  const tailAtEnd = !oldTail || oldTail.scrollTop + oldTail.clientHeight >= oldTail.scrollHeight - 4;
+  const tailScroll = oldTail?.scrollTop ?? 0;
   root.dataset.open = a.key;
+  root.dataset.tab = view.tab;
+  const enabled = a.item.state !== "disabled";
   const body = { now: tabNow, controls: tabControls, settings: tabSettings, shortcuts: tabShortcuts, health: tabHealth }[view.tab](a);
   root.replaceChildren(
     h("div", { class: opening ? "scrim opening" : "scrim", onclick: closeApp }),
     h(
       "aside",
-      { class: opening ? "drawer opening" : "drawer", role: "dialog", "aria-label": a.label },
+      { class: opening ? "drawer opening" : "drawer", role: "dialog", "aria-modal": "true", "aria-label": a.label },
       h(
         "div",
         { class: "drawer-head" },
@@ -248,9 +302,20 @@ export function renderDrawer() {
           h(
             "div",
             { class: "row" },
-            main ? h("span", { class: "meta" }, main.label || main.id) : null,
-            main ? switchFor(a, main) : null,
-            h("button", { class: "btn ghost icon-only", title: "Close (Esc)", "aria-label": "Close", onclick: closeApp }, icon("x")),
+            main ? h("span", { class: "meta switch-text", title: main.label || main.id }, main.label || main.id) : null,
+            main ? switchFor(a, main, "head") : null,
+            // The app's own on/off, apart from any switch it shows.
+            busyButton(
+              `power:${a.key}`,
+              {
+                class: `btn ghost icon-only power ${enabled ? "" : "is-off"}`,
+                title: enabled ? `Turn ${a.label} off` : `Turn ${a.label} on`,
+                "aria-label": enabled ? `Turn ${a.label} off` : `Turn ${a.label} on`,
+                run: () => actions.send(enableRequest(a)),
+              },
+              icon("power"),
+            ),
+            h("button", { class: "btn ghost icon-only", title: "Close (Esc)", "aria-label": "Close", "data-focus": "drawer-close", onclick: closeApp }, icon("x")),
           ),
         ),
         h(
@@ -262,6 +327,8 @@ export function renderDrawer() {
               {
                 class: view.tab === key ? "on" : "",
                 role: "tab",
+                id: `drawer-tab-${key}`,
+                "aria-controls": "drawer-panel",
                 "aria-selected": String(view.tab === key),
                 "data-focus": view.tab === key ? "drawer-tab" : null,
                 tabindex: view.tab === key ? "0" : "-1",
@@ -274,18 +341,27 @@ export function renderDrawer() {
               },
               label,
               counts[key] != null
-                ? h("span", { class: `n ${counts[key] === "!" ? "bad" : counts[key] === "!w" ? "warn" : ""}` }, counts[key] === "!w" ? "!" : counts[key])
+                ? h(
+                    "span",
+                    {
+                      class: `n ${counts[key] === "!" ? "bad" : counts[key] === "!w" ? "warn" : counts[key] === "•" ? "draft" : ""}`,
+                      "aria-label": countLabel(key, counts[key]),
+                    },
+                    counts[key] === "!w" ? "!" : counts[key],
+                  )
                 : null,
             ),
           ),
         ),
       ),
-      h("div", { class: "drawer-body", role: "tabpanel" }, body),
+      h("div", { class: "drawer-body", role: "tabpanel", id: "drawer-panel", "aria-labelledby": `drawer-tab-${view.tab}` }, body),
       settingsFooter(a),
     ),
   );
+  root.querySelector(".drawer-body").scrollTop = scroll;
   for (const box of root.querySelectorAll("[data-tail]")) {
-    box.scrollTop = box.scrollHeight;
+    // The log follows new lines only while the user reads its end.
+    box.scrollTop = tailAtEnd ? box.scrollHeight : tailScroll;
     box.classList.toggle("clipped", box.scrollHeight > box.clientHeight);
   }
   // A drawer that just opened takes the keyboard, on its current tab.
@@ -306,8 +382,11 @@ function widgetCard(a) {
   );
 }
 
+const OFF_TEXT = "Turned off. The power button above turns it on.";
+
 function tabNow(a) {
   if (failedApp(a)) return [nothing(FAILED_TEXT)];
+  if (a.item.state === "disabled") return [nothing(OFF_TEXT, "power")];
   const shown = !prefs.hiddenWidgets.has(a.owner);
   return [
     a.tile?.status_text
@@ -319,12 +398,17 @@ function tabNow(a) {
           "div",
           { class: "row between" },
           h("span", {}, "Show this widget on Home"),
-          toggle(shown, (on) => {
-            if (on) prefs.hiddenWidgets.delete(a.owner);
-            else prefs.hiddenWidgets.add(a.owner);
-            savePrefs();
-            actions.render();
-          }, "Show on Home"),
+          toggle(
+            shown,
+            (on) => {
+              if (on) prefs.hiddenWidgets.delete(a.owner);
+              else prefs.hiddenWidgets.add(a.owner);
+              savePrefs();
+              actions.render();
+            },
+            "Show this widget on Home",
+            { focus: `widget-home:${a.owner}` },
+          ),
         )
       : null,
     !a.tile?.status_text && !a.widget ? nothing("This app shows no status line and no widget.") : null,
@@ -336,10 +420,12 @@ function tabControls(a) {
   if (failedApp(a)) return [nothing(FAILED_TEXT)];
   if (!tile || (!tile.switches.length && !tile.buttons.length)) {
     const hasShortcuts = Object.keys(a.item.hotkeys ?? {}).length > 0;
-    const text = a.item.state === "disabled" ? "Turned off. Turn it on in Health." : hasShortcuts ? "This app has no controls. Its shortcuts run it." : "This app has no controls.";
+    const text = a.item.state === "disabled" ? OFF_TEXT : hasShortcuts ? "This app has no controls. Its shortcuts run it." : "This app has no controls.";
     return [nothing(text)];
   }
   return [
+    // The app's own heading for its controls, when it gives one.
+    tile.title ? h("h3", { class: "ctl-title" }, tile.title) : null,
     tile.switches.length
       ? h(
           "div",
@@ -347,16 +433,19 @@ function tabControls(a) {
           tile.switches.map((sw) => {
             const key = pinKey(a.owner, sw.id);
             const pinned = prefs.pins.has(key);
+            const name = sw.label || sw.id;
             return h(
               "div",
               { class: "ctl-row" },
-              h("span", { class: "grow" }, sw.label || sw.id),
+              h("span", { class: "grow ctl-label", title: name }, name),
               h(
                 "button",
                 {
                   class: `pin ${pinned ? "on" : ""}`,
                   title: pinned ? "Unpin from Home" : "Pin to Home",
+                  "aria-label": pinned ? `Unpin ${name} from Home` : `Pin ${name} to Home`,
                   "aria-pressed": String(pinned),
+                  "data-focus": `pin:${key}`,
                   onclick: () => {
                     if (pinned) prefs.pins.delete(key);
                     else prefs.pins.add(key);
@@ -366,7 +455,7 @@ function tabControls(a) {
                 },
                 pinned ? "Pinned" : "Pin",
               ),
-              switchFor(a, sw),
+              switchFor(a, sw, "drawer"),
             );
           }),
         )
@@ -376,7 +465,7 @@ function tabControls(a) {
           "div",
           { class: "tile" },
           h("div", { class: "meta" }, "Actions"),
-          h("div", { class: "buttons" }, tile.buttons.map((b) => h("button", { class: "btn", onclick: () => act({ kind: "button", owner: a.owner, id: b.id }) }, b.label || b.id))),
+          h("div", { class: "buttons ctl-buttons" }, tile.buttons.map((b) => controlButton(a.owner, b))),
         )
       : null,
   ];
@@ -398,7 +487,16 @@ function tabShortcuts(a) {
           h("span", { class: "shortcut-id", title: `Hotkey id: ${id}` }, shortcutName(id)),
           h("span", { class: "grow" }, hotkeyChip({ kind: a.kind, name: a.item.name, id, chord, asked: asked[id], send: actions.quietly })),
           a.kind === "plugin"
-            ? h("button", { class: "btn sm", title: "Deliver this hotkey now, as if pressed", onclick: () => actions.send({ cmd: "fire", plugin: a.item.name, hotkey: id }) }, "Run")
+            ? busyButton(
+                `fire:${a.key}:${id}`,
+                {
+                  class: "btn sm",
+                  title: "Deliver this hotkey now, as if pressed",
+                  "aria-label": `Run ${shortcutName(id)}`,
+                  run: () => actions.send({ cmd: "fire", plugin: a.item.name, hotkey: id }),
+                },
+                "Run",
+              )
             : null,
         ),
       ),
@@ -412,17 +510,15 @@ function tabHealth(a) {
   const enabled = item.state !== "disabled";
   // On, but not running: it failed to start, so Reload is the way out.
   const failed = enabled && health(a) === "err";
-  const target = { [a.kind]: item.name };
-  const reload = a.kind === "plugin" ? { cmd: "reload", plugin: item.name } : { cmd: "reload-script", script: item.name };
   const lines = model.logs.filter((l) => l.plugin === a.owner).slice(-15);
   return [
     // A running app with an error is a warning, amber like its dot.
-    item.error ? h("p", { class: health(a) === "warn" ? "error warn" : "error" }, item.error) : null,
+    item.error ? h("p", { class: health(a) === "warn" ? "error warn" : "error", role: "alert" }, item.error) : null,
     h(
       "dl",
       { class: "kv tile" },
       h("dt", {}, "State"),
-      h("dd", {}, badge(failed ? "failed" : item.state, item.state)),
+      h("dd", {}, badge(stateText(a), item.state)),
       h("dt", {}, "Restarts"),
       h("dd", {}, item.restarts ?? 0),
       h("dt", {}, "Timers"),
@@ -440,10 +536,12 @@ function tabHealth(a) {
       "div",
       { class: "buttons" },
       h("button", { class: "btn", onclick: () => actions.showLogs(a.owner) }, icon("terminal", { size: 14 }), "All its logs"),
-      enabled ? h("button", { class: failed ? "btn primary" : "btn", onclick: () => actions.send(reload) }, icon("reload", { size: 14 }), "Reload") : null,
-      h(
-        "button",
-        { class: enabled ? (failed ? "btn" : "btn danger") : "btn primary", onclick: () => actions.send({ cmd: enabled ? "disable" : "enable", ...target }) },
+      enabled
+        ? busyButton(`reload:${a.key}`, { class: failed ? "btn primary" : "btn", run: () => actions.send(reloadRequest(a)) }, icon("reload", { size: 14 }), "Reload")
+        : null,
+      busyButton(
+        `enable:${a.key}`,
+        { class: enabled ? (failed ? "btn" : "btn danger") : "btn primary", run: () => actions.send(enableRequest(a)) },
         icon("power", { size: 14 }),
         enabled ? "Turn off" : "Turn on",
       ),
@@ -486,43 +584,72 @@ function setDraft(name, s, value) {
   actions.render();
 }
 
+// What the user typed into a number or list field, kept as text, so a
+// re-render never puts back the old value under a half-typed one ("-", "1.").
+const raw = {};
+const rawOf = (name, s) => raw[name]?.[s.key];
+function setRaw(name, s, text) {
+  (raw[name] ??= {})[s.key] = text;
+}
+function dropRaw(name, key) {
+  if (key === undefined) delete raw[name];
+  else delete raw[name]?.[key];
+}
+
+function validNumber(s, text) {
+  const n = Number(text);
+  return text.trim() !== "" && Number.isFinite(n) && (s.kind === "float" || Number.isInteger(n));
+}
+
+const fieldId = (name, s) => `field-${name}-${s.key}`.replace(/[^A-Za-z0-9_-]/g, "_");
+
 function input(name, s) {
   const value = current(name, s);
   const focus = `setting-${name}-${s.key}`;
+  const id = fieldId(name, s);
   switch (s.kind) {
     case "bool":
-      return toggle(value, (on) => setDraft(name, s, on), s.label ?? s.key);
+      return toggle(value, (on) => setDraft(name, s, on), s.label ?? human(s.key), { focus });
     case "integer":
-    case "float":
+    case "float": {
+      const text = rawOf(name, s) ?? String(value);
+      const bad = !validNumber(s, text);
       return h("input", {
-        type: "number",
-        step: s.kind === "float" ? "any" : "1",
-        value: String(value),
+        type: "text",
+        inputmode: s.kind === "float" ? "decimal" : "numeric",
+        id,
+        class: "num",
+        value: text,
+        "aria-invalid": bad ? "true" : null,
+        title: bad ? (s.kind === "float" ? "Type a number" : "Type a whole number") : null,
         "data-focus": focus,
         oninput: (e) => {
-          const n = Number(e.target.value);
-          if (e.target.value !== "" && Number.isFinite(n) && (s.kind === "float" || Number.isInteger(n))) setDraft(name, s, n);
+          setRaw(name, s, e.target.value);
+          if (validNumber(s, e.target.value)) setDraft(name, s, Number(e.target.value));
+          else actions.render();
         },
       });
+    }
     case "time":
-      return h("input", { type: "time", value, "data-focus": focus, onchange: (e) => e.target.value && setDraft(name, s, e.target.value) });
+      return h("input", { type: "time", id, value, "data-focus": focus, onchange: (e) => e.target.value && setDraft(name, s, e.target.value) });
     case "choice":
       return h(
         "select",
-        { "data-focus": focus, onchange: (e) => setDraft(name, s, e.target.value) },
+        { id, "data-focus": focus, onchange: (e) => setDraft(name, s, e.target.value) },
         // A path reads as its file name; the full path is the title.
         s.choices.map((c) => h("option", { value: c, selected: c === value, title: c }, c === "" ? "None (off)" : c.includes("/") ? c.split("/").pop() : c)),
       );
     case "multi":
       return h(
         "div",
-        { class: "multi" },
+        { class: "multi", role: "group", "aria-labelledby": `${id}-label` },
         s.choices.map((c) =>
           h(
             "button",
             {
               class: value.includes(c) ? "on" : "",
               "aria-pressed": String(value.includes(c)),
+              "data-focus": `${focus}-${c}`,
               onclick: () => setDraft(name, s, value.includes(c) ? value.filter((x) => x !== c) : [...value, c]),
             },
             c,
@@ -532,17 +659,26 @@ function input(name, s) {
     case "list":
       return h("input", {
         type: "text",
-        value: value.join(", "),
+        id,
+        value: rawOf(name, s) ?? value.join(", "),
+        placeholder: "Comma-separated",
         "data-focus": focus,
-        onchange: (e) =>
-          setDraft(
-            name,
-            s,
-            e.target.value.split(",").map((x) => x.trim()).filter(Boolean),
-          ),
+        oninput: (e) => {
+          if (e.isComposing) return;
+          setRaw(name, s, e.target.value);
+          setDraft(name, s, e.target.value.split(",").map((x) => x.trim()).filter(Boolean));
+        },
       });
     case "text":
-      return h("input", { type: "text", class: "mono", value, "data-focus": focus, oninput: (e) => setDraft(name, s, e.target.value) });
+      return h("input", {
+        type: "text",
+        id,
+        class: "mono",
+        value,
+        "data-focus": focus,
+        oninput: (e) => !e.isComposing && setDraft(name, s, e.target.value),
+        oncompositionend: (e) => setDraft(name, s, e.target.value),
+      });
     default:
       return h("code", { class: "mono", title: "Edit this one in node.toml" }, JSON.stringify(value));
   }
@@ -558,7 +694,13 @@ function field(name, s) {
     h(
       "div",
       { class: "field-name" },
-      h("div", { class: "label" }, s.label ?? human(s.key), s.overridden && !dirty ? h("span", { class: "src", title: "Set in node.toml" }, "node.toml") : null),
+      h(
+        s.kind === "multi" || s.kind === "bool" ? "div" : "label",
+        { class: "label", id: `${fieldId(name, s)}-label`, for: s.kind === "multi" || s.kind === "bool" ? null : fieldId(name, s) },
+        s.label ?? human(s.key),
+        dirty ? h("span", { class: "sr-only" }, " (changed)") : null,
+        s.overridden && !dirty ? h("span", { class: "src", title: "Set in node.toml" }, "node.toml") : null,
+      ),
       // The raw key, only when the label says something else.
       s.label ? h("div", { class: "key" }, s.key) : null,
     ),
@@ -569,8 +711,11 @@ function field(name, s) {
         class: "reset",
         title: `Back to the default: ${JSON.stringify(s.default)}`,
         hidden: same(value, s.default),
-        "aria-label": "Back to the default",
-        onclick: () => setDraft(name, s, s.default),
+        "aria-label": `${s.label ?? human(s.key)}: back to the default`,
+        onclick: () => {
+          dropRaw(name, s.key);
+          setDraft(name, s, s.default);
+        },
       },
       icon("reset", { size: 14 }),
     ),
@@ -589,7 +734,7 @@ function tabSettings(a) {
   const plain = shown.filter((s) => !s.advanced);
   const advanced = shown.filter((s) => s.advanced);
   return [
-    error ? h("p", { class: "error" }, error) : null,
+    error ? h("p", { class: "error", role: "alert" }, error) : null,
     plain.length ? h("div", { class: "tile fields" }, plain.map((s) => field(name, s))) : null,
     advanced.length
       ? h(
@@ -612,21 +757,65 @@ function tabSettings(a) {
   ];
 }
 
+// Plugins whose settings are being saved.
+const saving = new Set();
+
+async function saveSettings(name) {
+  if (saving.has(name)) return;
+  const sent = { ...view.drafts[name] };
+  saving.add(name);
+  actions.render();
+  const answer = await actions.quietly({ cmd: "set-settings", plugin: name, values: sent });
+  saving.delete(name);
+  if (answer?.error) {
+    view.settingsError[name] = answer.error;
+    actions.toast(`Not saved: ${answer.error}`, "error");
+  } else {
+    view.settings[name] = answer;
+    // Keep any edit made while the save ran; drop only what was saved.
+    const draft = view.drafts[name] ?? {};
+    for (const [key, value] of Object.entries(sent)) {
+      if (same(draft[key], value)) {
+        delete draft[key];
+        dropRaw(name, key);
+      }
+    }
+    if (!Object.keys(draft).length) delete view.drafts[name];
+    delete view.settingsError[name];
+    const failed = answer.status?.error;
+    actions.toast(failed ? `Saved, but ${name}: ${failed}` : `Saved. ${name} reloaded.`, failed ? "error" : "info");
+  }
+  actions.render();
+}
+
+// Unsaved settings stay in view on every tab, so they are not forgotten.
 function settingsFooter(a) {
   const name = a.item.name;
   const draft = view.drafts[name];
-  if (!draft || view.tab !== "settings") return null;
+  if (!draft) return null;
   const n = Object.keys(draft).length;
+  const busy = saving.has(name);
   return h(
     "div",
     { class: "drawer-foot" },
-    h("span", { class: "grow" }, h("b", {}, `${n} change${n === 1 ? "" : "s"}`), h("span", { class: "meta" }, ` · saving reloads ${name}`)),
+    h(
+      "span",
+      { class: "grow" },
+      view.tab === "settings"
+        ? h("b", {}, `${n} change${n === 1 ? "" : "s"}`)
+        : h("button", { class: "linkish", "data-focus": "settings-review", onclick: () => openApp(a.key, "settings") }, `${n} unsaved setting${n === 1 ? "" : "s"}`),
+      h("span", { class: "meta" }, ` · saving reloads ${name}`),
+    ),
     h(
       "button",
       {
         class: "btn",
+        "data-focus": "settings-discard",
+        "aria-disabled": busy ? "true" : null,
         onclick: () => {
+          if (busy) return;
           delete view.drafts[name];
+          dropRaw(name);
           actions.render();
         },
       },
@@ -635,23 +824,12 @@ function settingsFooter(a) {
     h(
       "button",
       {
-        class: "btn primary",
-        onclick: async (e) => {
-          e.target.disabled = true;
-          const answer = await actions.quietly({ cmd: "set-settings", plugin: name, values: draft });
-          if (answer?.error) {
-            view.settingsError[name] = answer.error;
-          } else {
-            view.settings[name] = answer;
-            delete view.drafts[name];
-            delete view.settingsError[name];
-            const failed = answer.status?.error;
-            actions.toast(failed ? `Saved, but ${name}: ${failed}` : `Saved. ${name} reloaded.`, failed ? "error" : "info");
-          }
-          actions.render();
-        },
+        class: busy ? "btn primary busy" : "btn primary",
+        "data-focus": "settings-save",
+        "aria-busy": busy ? "true" : null,
+        onclick: () => saveSettings(name),
       },
-      "Save and reload",
+      busy ? "Saving…" : "Save and reload",
     ),
   );
 }

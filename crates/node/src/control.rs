@@ -13,8 +13,11 @@
 //! "grants":["disk:~"]}` runs one routed capability call, for debugging.
 //!
 //! For the UI: `{"cmd":"enable","plugin":"hello"}` and `{"cmd":"disable",
-//! "script":"speak"}` turn one on or off and remember it in `state.toml`;
+//! "script":"speak"}` turn one on or off and remember it in `state.toml`,
+//! and so does `{"cmd":"disable","sidecar":"dsh"}` for a sidecar;
 //! `{"cmd":"restart-sidecar","sidecar":"parakeet"}`;
+//! `{"cmd":"wake-sidecar","sidecar":"sam3"}` wakes one that sleeps, and
+//! `{"cmd":"sleep-sidecar","sidecar":"sam3"}` puts one to sleep now;
 //! `{"cmd":"set-hotkey","script":"dictation","id":"h1","chord":"cmd+shift+d"}`
 //! moves a binding to another chord (`"chord":null` puts it back) and
 //! remembers it in `hotkeys.toml`;
@@ -126,21 +129,34 @@ pub enum Request {
     /// Turns the connection into an MCP session with the node's gateway:
     /// one JSON-RPC message per line each way, until it closes.
     McpSession,
-    /// Turns a plugin or a script back on.
+    /// Turns a plugin, a script or a sidecar back on.
     Enable {
         #[serde(default)]
         plugin: Option<String>,
         #[serde(default)]
         script: Option<String>,
+        #[serde(default)]
+        sidecar: Option<String>,
     },
-    /// Turns a plugin or a script off, across restarts.
+    /// Turns a plugin, a script or a sidecar off, across restarts.
+    /// Turning off a plugin never stops a sidecar: peers may use it.
     Disable {
         #[serde(default)]
         plugin: Option<String>,
         #[serde(default)]
         script: Option<String>,
+        #[serde(default)]
+        sidecar: Option<String>,
     },
     RestartSidecar {
+        sidecar: String,
+    },
+    /// Wakes a sleeping sidecar before a call needs it.
+    WakeSidecar {
+        sidecar: String,
+    },
+    /// Puts a sidecar to sleep now; the next call wakes it.
+    SleepSidecar {
         sidecar: String,
     },
     /// Moves a plugin's or script's hotkey to another chord, across
@@ -283,6 +299,7 @@ impl Node {
             other_events: Some(mailbox.sink()),
             desktop: options.desktop,
             disabled: state.disabled_plugins.clone(),
+            disabled_sidecars: state.disabled_sidecars.clone(),
         };
         let runtime = Runtime::start_with_peers(paths.clone(), runtime_options, peers).await?;
         if let Some(mesh) = &mesh {
@@ -329,6 +346,7 @@ impl Node {
     /// Everything `bricolo status` and the hub show.
     pub async fn status(&self) -> Value {
         let mut status = serde_json::to_value(self.runtime.status().await).unwrap_or_default();
+        self.add_sidecar_users(&mut status).await;
         status["scripts"] = serde_json::to_value(self.scripts.status().await).unwrap_or_default();
         status["running"] = json!(true);
         status["mesh"] = match &self.mesh {
@@ -431,27 +449,63 @@ impl Node {
         self.changed.send_modify(|v| *v += 1);
     }
 
-    /// Turns a plugin or script on or off and records it in `state.toml`.
+    /// Adds `used_by` to each sidecar in `status`: what on this node and
+    /// which peers depend on it, so the hub can warn before stopping it.
+    async fn add_sidecar_users(&self, status: &mut Value) {
+        let Some(sidecars) = status["sidecars"].as_array_mut() else {
+            return;
+        };
+        let http = self.runtime.http_allows().await;
+        let peers: Vec<(String, std::collections::BTreeMap<String, u64>)> = self
+            .mesh
+            .as_ref()
+            .map(|m| m.status().peers)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.name, p.served))
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let node = self.runtime.node_config();
+        for s in sidecars {
+            let (Some(name), Some(port)) = (s["name"].as_str(), s["port"].as_u64()) else {
+                continue;
+            };
+            let users = sidecar::users(name, port as u16, node, &http, &peers, now);
+            s["used_by"] = serde_json::to_value(users).unwrap_or_default();
+        }
+    }
+
+    /// Turns a plugin, script or sidecar on or off and records it in
+    /// `state.toml`.
     async fn set_enabled(
         &self,
         plugin: Option<String>,
         script: Option<String>,
+        sidecar: Option<String>,
         enabled: bool,
     ) -> Value {
         let mut state = self.state.lock().await;
-        let result = match (&plugin, &script) {
-            (Some(name), None) => self
+        let sidecars = &self.runtime.local_providers().sidecars;
+        let result = match (&plugin, &script, &sidecar) {
+            (None, None, Some(name)) => sidecars
+                .set_enabled(name, enabled)
+                .await
+                .map(|()| state.disabled_sidecars = sidecars.disabled()),
+            (Some(name), None, None) => self
                 .runtime
                 .set_enabled(name, enabled)
                 .await
                 .map(|()| state.disabled_plugins = self.runtime.disabled())
                 .map_err(|e| e.to_string()),
-            (None, Some(name)) => self
+            (None, Some(name), None) => self
                 .scripts
                 .set_enabled(name, enabled)
                 .await
                 .map(|()| state.disabled_scripts = self.scripts.disabled()),
-            _ => Err("name either a plugin or a script".into()),
+            _ => Err("name one plugin, script or sidecar".into()),
         };
         if let Err(e) = result {
             return json!({ "error": e });
@@ -460,9 +514,10 @@ impl Node {
         if let Err(e) = state.save(&self.runtime.paths().state_toml()) {
             return json!({ "error": format!("{e:#}") });
         }
-        let status = match (&plugin, &script) {
-            (Some(name), _) => serde_json::to_value(self.runtime.plugin_status(name).await),
-            (_, Some(name)) => serde_json::to_value(self.scripts.script_status(name).await),
+        let status = match (&plugin, &script, &sidecar) {
+            (Some(name), _, _) => serde_json::to_value(self.runtime.plugin_status(name).await),
+            (_, Some(name), _) => serde_json::to_value(self.scripts.script_status(name).await),
+            (_, _, Some(name)) => serde_json::to_value(sidecars.status_of(name)),
             _ => Ok(Value::Null),
         };
         json!({ "enabled": enabled, "status": status.unwrap_or_default() })
@@ -493,14 +548,40 @@ pub async fn handle(node: &Node, line: &str) -> Value {
         Ok(Request::Subscribe) => {
             json!({ "error": "subscribe must be the first line of its own connection" })
         }
-        Ok(Request::Enable { plugin, script }) => node.set_enabled(plugin, script, true).await,
-        Ok(Request::Disable { plugin, script }) => node.set_enabled(plugin, script, false).await,
+        Ok(Request::Enable {
+            plugin,
+            script,
+            sidecar,
+        }) => node.set_enabled(plugin, script, sidecar, true).await,
+        Ok(Request::Disable {
+            plugin,
+            script,
+            sidecar,
+        }) => node.set_enabled(plugin, script, sidecar, false).await,
         Ok(Request::RestartSidecar { sidecar }) => {
             if runtime.local_providers().sidecars.restart(&sidecar) {
                 node.bump();
                 json!({ "restarting": sidecar })
             } else {
                 json!({ "error": format!("no sidecar named {sidecar} in node.toml") })
+            }
+        }
+        Ok(Request::WakeSidecar { sidecar }) => {
+            match runtime.local_providers().sidecars.wake(&sidecar) {
+                Ok(()) => {
+                    node.bump();
+                    json!({ "waking": sidecar })
+                }
+                Err(e) => json!({ "error": e }),
+            }
+        }
+        Ok(Request::SleepSidecar { sidecar }) => {
+            match runtime.local_providers().sidecars.sleep(&sidecar) {
+                Ok(()) => {
+                    node.bump();
+                    json!({ "sleeping": sidecar })
+                }
+                Err(e) => json!({ "error": e }),
             }
         }
         Ok(Request::SetHotkey {
@@ -1331,7 +1412,16 @@ mod tests {
             serde_json::from_str::<Request>(r#"{"cmd":"disable","plugin":"p"}"#).unwrap(),
             Request::Disable {
                 plugin: Some("p".into()),
-                script: None
+                script: None,
+                sidecar: None
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"cmd":"enable","sidecar":"dsh"}"#).unwrap(),
+            Request::Enable {
+                plugin: None,
+                script: None,
+                sidecar: Some("dsh".into())
             }
         );
         assert_eq!(
@@ -1339,6 +1429,18 @@ mod tests {
                 .unwrap(),
             Request::RestartSidecar {
                 sidecar: "stt".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"cmd":"wake-sidecar","sidecar":"sam3"}"#).unwrap(),
+            Request::WakeSidecar {
+                sidecar: "sam3".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"cmd":"sleep-sidecar","sidecar":"sam3"}"#).unwrap(),
+            Request::SleepSidecar {
+                sidecar: "sam3".into()
             }
         );
         assert_eq!(
@@ -1557,6 +1659,36 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "{status}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        let status = handle(&node, r#"{"cmd":"status"}"#).await;
+        assert_eq!(
+            status["sidecars"][0]["used_by"],
+            json!({ "capabilities": [], "plugins": [], "peers": [] }),
+            "{status}"
+        );
+
+        // Off stops it, across restarts; on starts it again.
+        let answer = handle(&node, r#"{"cmd":"disable","sidecar":"echo"}"#).await;
+        assert_eq!(answer["status"]["state"], json!("stopped"), "{answer}");
+        assert_eq!(answer["status"]["disabled"], json!(true), "{answer}");
+        assert_eq!(
+            NodeState::load(&paths.state_toml())
+                .unwrap()
+                .disabled_sidecars,
+            ["echo".to_string()].into()
+        );
+        let answer = handle(&node, r#"{"cmd":"disable","sidecar":"nope"}"#).await;
+        assert!(
+            answer["error"].as_str().unwrap().contains("no sidecar"),
+            "{answer}"
+        );
+        let answer = handle(&node, r#"{"cmd":"enable","sidecar":"echo"}"#).await;
+        assert_eq!(answer["status"]["disabled"], json!(false), "{answer}");
+        assert!(
+            NodeState::load(&paths.state_toml())
+                .unwrap()
+                .disabled_sidecars
+                .is_empty()
+        );
 
         std::fs::write(paths.node_toml(), "").unwrap();
         let answer = handle(&node, r#"{"cmd":"reload-sidecars"}"#).await;

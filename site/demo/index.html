@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bricolo: sidecars in the browser</title>
+  <meta name="description" content="Four bricolo sidecar jobs, speech to text, pose, segmentation and OCR, running in your browser tab. Nothing leaves your device.">
+  <meta name="theme-color" content="#1b2761">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b2761'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='13' font-weight='700' fill='white' text-anchor='middle'%3Erh%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="demo.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="../"><span class="mark">bricolo</span><span class="brand-name">bricolo</span></a>
+    <nav class="nav" aria-label="Demos">
+      <a href="#speech">Speech</a>
+      <a href="#pose">Pose</a>
+      <a href="#segment">Segment</a>
+      <a href="#ocr">OCR</a>
+      <a class="nav-gh" href="https://github.com/Pierre-Mike/bricolo">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="demo-hero">
+      <div class="wrap narrow">
+        <p class="eyebrow">demo · runs in this tab</p>
+        <h1>Sidecars in the <span class="accent">browser</span></h1>
+        <p class="lede">On a node, a sidecar is a local HTTP server that runs a model for your scripts. Here, four of those jobs run on WebGPU or WebAssembly in this page. Your audio, camera and pictures stay on your device. Each model downloads once on first use and the browser caches it.</p>
+        <p class="backend" id="backend">Checking for WebGPU…</p>
+      </div>
+    </section>
+
+    <section class="demos">
+      <div class="wrap">
+
+        <article class="demo" id="speech">
+          <header>
+            <h2>Speech to text</h2>
+            <p class="tag">stands in for the <code>parakeet</code> sidecar · Whisper base, about 80 MB</p>
+          </header>
+          <p>Record a few seconds or pick an audio file. Whisper transcribes it in a Web Worker, so the page stays responsive.</p>
+          <div class="controls">
+            <button class="button" type="button" id="speech-rec">Record</button>
+            <label class="button ghost dark file">Audio file<input type="file" accept="audio/*,video/*" id="speech-file" hidden></label>
+            <label class="select">Language
+              <select id="speech-lang">
+                <option value="">Detect</option>
+                <option value="english">English</option>
+                <option value="french">French</option>
+                <option value="spanish">Spanish</option>
+                <option value="german">German</option>
+              </select>
+            </label>
+          </div>
+          <p class="status" id="speech-status">The model loads when you start.</p>
+          <div class="bar" hidden id="speech-bar"><span></span></div>
+          <output class="text" id="speech-out"></output>
+        </article>
+
+        <article class="demo" id="pose">
+          <header>
+            <h2>Pose and body mask</h2>
+            <p class="tag">stands in for the <code>sapiens2</code> sidecar · MediaPipe Pose lite, about 6 MB</p>
+          </header>
+          <p>33 body points and a person mask from your camera, every frame. Sapiens2 gives 308 points and 28 body parts but needs a GPU server; this model fits in a phone.</p>
+          <div class="controls">
+            <button class="button" type="button" id="pose-start">Start camera</button>
+            <label class="check"><input type="checkbox" id="pose-mask" checked> Mask</label>
+            <label class="check"><input type="checkbox" id="pose-points" checked> Points</label>
+          </div>
+          <p class="status" id="pose-status">The camera stays off until you start it.</p>
+          <div class="stage">
+            <video id="pose-video" playsinline muted hidden></video>
+            <canvas id="pose-canvas" width="640" height="480"></canvas>
+          </div>
+        </article>
+
+        <article class="demo" id="segment">
+          <header>
+            <h2>Segment by click</h2>
+            <p class="tag">stands in for the <code>sam3</code> sidecar · SlimSAM, about 40 MB</p>
+          </header>
+          <p>Pick a picture, then click an object to cut it out. Shift-click, or switch to "Remove", to take a region away. SAM 3 also takes words such as "every car"; this smaller model only takes clicks.</p>
+          <div class="controls">
+            <label class="button file">Picture<input type="file" accept="image/*" id="seg-file" hidden></label>
+            <button class="button ghost dark" type="button" id="seg-sample">Sample picture</button>
+            <div class="toggle" role="group" aria-label="Click mode">
+              <button type="button" class="on" data-mode="1">Add</button>
+              <button type="button" data-mode="0">Remove</button>
+            </div>
+            <button class="button ghost dark" type="button" id="seg-clear">Clear</button>
+            <button class="button ghost dark" type="button" id="seg-cut" disabled>Download cutout</button>
+          </div>
+          <p class="status" id="seg-status">The model loads when you pick a picture.</p>
+          <div class="bar" hidden id="seg-bar"><span></span></div>
+          <div class="stage clickable">
+            <canvas id="seg-canvas" width="640" height="420"></canvas>
+          </div>
+        </article>
+
+        <article class="demo" id="ocr">
+          <header>
+            <h2>Text from a picture</h2>
+            <p class="tag">stands in for the <code>ovis-ocr</code> and <code>apple</code> OCR sidecars · Tesseract, about 10 MB per language</p>
+          </header>
+          <p>Pick a screenshot or a photo of a page, or paste one with your keyboard. Tesseract reads printed text well; it won't rebuild tables or Markdown the way Ovis does.</p>
+          <div class="controls">
+            <label class="button file">Picture<input type="file" accept="image/*" id="ocr-file" hidden></label>
+            <label class="select">Language
+              <select id="ocr-lang">
+                <option value="eng">English</option>
+                <option value="fra">French</option>
+                <option value="spa">Spanish</option>
+                <option value="deu">German</option>
+              </select>
+            </label>
+            <button class="button ghost dark" type="button" id="ocr-copy" disabled>Copy text</button>
+          </div>
+          <p class="status" id="ocr-status">Paste a picture anywhere on this page, or pick one.</p>
+          <div class="bar" hidden id="ocr-bar"><span></span></div>
+          <div class="ocr-grid">
+            <div class="stage"><canvas id="ocr-canvas" width="640" height="360"></canvas></div>
+            <output class="text" id="ocr-out"></output>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <section class="next">
+      <div class="wrap narrow">
+        <p class="kicker">How this could join a node</p>
+        <h2>A browser tab as a sidecar</h2>
+        <p>A node calls a sidecar over HTTP, and a tab can't listen on a port. So the connection would run the other way: the tab opens a WebSocket to the node, the node sends it jobs such as <code>/transcribe</code>, and the tab answers with the result. A phone with no Python could then lend its GPU to the mesh while the page is open.</p>
+        <p>None of that exists yet. This page only shows that the models run.</p>
+        <div class="ctas">
+          <a class="button" href="https://github.com/Pierre-Mike/bricolo/blob/main/docs/apps.md">Read about sidecars</a>
+          <a class="button ghost dark" href="https://github.com/Pierre-Mike/bricolo/tree/main/site/demo">See this page's source</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Models: Whisper (OpenAI) through transformers.js, MediaPipe Pose (Google), SlimSAM, Tesseract. Each keeps its own license.</p>
+    <p><a href="../">bricolo</a> · <a href="https://github.com/Pierre-Mike/bricolo">GitHub</a></p>
+  </footer>
+
+  <script type="module" src="demo.js"></script>
+</body>
+</html>

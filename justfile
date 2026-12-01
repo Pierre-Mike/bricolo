@@ -67,6 +67,7 @@ hub-dev:
 site:
     rm -rf target/site && mkdir -p target/site/screenshots
     cp site/index.html site/styles.css site/app.js target/site/
+    cp -r site/demo target/site/demo
     cp docs/screenshots/*.png target/site/screenshots/
     python3 -m http.server 8080 --directory target/site
 

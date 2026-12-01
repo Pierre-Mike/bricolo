@@ -5,7 +5,8 @@ interface screen {
   use types.{call-error};
   use window.{rect};
 
-  /// Saves a PNG of `area`, or of the whole main screen when none, in the
+  /// Saves a PNG of `area`, or of the whole screen when none (the main
+  /// screen on macOS, every monitor on Linux and Windows), in the
   /// plugin's data folder, and returns its path. An empty area answers
   /// `failed`.
   capture: async func(area: option<rect>) -> result<string, call-error>;

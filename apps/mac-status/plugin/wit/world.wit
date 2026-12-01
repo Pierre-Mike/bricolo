@@ -26,6 +26,12 @@ world plugin {
   import selection;
   import camera;
   import secrets;
+  import claude-code;
+  import accessibility;
+  import process;
+  import device;
+  import scripting;
+  import virtual-screen;
 
   use types.{event};
 
