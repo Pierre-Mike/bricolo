@@ -526,7 +526,6 @@ fn platform(
     sensors: &Arc<Sensors>,
 ) -> Platform {
     use crate::selection::NoSelection;
-    #[allow(unused_imports)]
     use crate::windows;
     let screen: Arc<dyn crate::screen::ScreenProvider> = Arc::new(windows::screen::GdiScreen::new(
         data_dir.to_path_buf(),

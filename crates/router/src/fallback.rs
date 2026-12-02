@@ -54,10 +54,6 @@ impl<P: ?Sized + Send + Sync> Fallback<P> {
         }
     }
 
-    pub fn target_names(&self) -> Vec<&str> {
-        self.targets.iter().map(|t| t.name.as_str()).collect()
-    }
-
     /// Runs `f` against each target in turn. `f` builds one attempt.
     async fn call<'a, T>(&self, f: impl Fn(Arc<P>) -> Attempt<'a, T>) -> Result<T, CallError> {
         let mut last = CallError::Unavailable;

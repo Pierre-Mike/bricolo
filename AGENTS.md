@@ -24,6 +24,7 @@ Run everything through `just`. The justfile puts rustup's cargo first on `PATH`,
 | `just ui` | Build `bricolo-ui` (the hub) and `bricolo` in release mode, side by side in `target/release/` |
 | `just hub-dev` | Serve the hub front end on http://localhost:8770/dev/hub.html with fixtures and a fake Tauri instead of bricolo-ui and a node, for design work in a browser ([crates/ui/dev/README.md](crates/ui/dev/README.md)) |
 | `just hub-shots` | Render `docs/screenshots/hub-*.png` from the dev harness with headless Chrome; the panels' shots come from `scripts/ui-smoke.sh --save` |
+| `just site` | Copy `site/` and `docs/screenshots/*.png` into `target/site` and serve it on http://localhost:8080, to preview the GitHub Pages site |
 | `just bundle-macos` | Build `target/bundle/bricolo.app` (`bricolo-ui`, with `bricolo` in the helper `Contents/Helpers/bricolo.app`), signed with the local "bricolo dev" identity from `scripts/macos-dev-identity.sh`, else ad-hoc ([docs/install.md](docs/install.md)) |
 | `just install-macos` | `just bundle-macos`, copy the app to `~/Applications`, and run `bricolo service install --app` on it: the node runs now and at each login |
 | `just bundle-linux` | Build `dist/bricolo-<version>-linux-<arch>.tar.gz` (`bricolo`, `install.sh`); on macOS inside the linux-test image |

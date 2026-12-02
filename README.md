@@ -58,7 +58,7 @@ It started as a port of a [Hammerspoon](https://www.hammerspoon.org/) setup that
 
 | | |
 |---|---|
-| **One standard library** | 24 capabilities defined once in [WIT](wit/): `hotkey`, `clipboard`, `window`, `app`, `screen`, `selection`, `keyboard`, `mouse`, `mic`, `camera`, `audio`, `speech`, `tts`, `notify`, `disk`, `files`, `kv`, `secrets`, `shell`, `http`, `system`, `timer`, `log` and `ui`. |
+| **One standard library** | 30 capabilities defined once in [WIT](wit/): `hotkey`, `clipboard`, `window`, `app`, `screen`, `selection`, `keyboard`, `mouse`, `mic`, `camera`, `audio`, `speech`, `tts`, `notify`, `disk`, `files`, `kv`, `secrets`, `shell`, `http`, `system`, `timer`, `log`, `ui`, `claude-code`, `accessibility`, `process`, `device`, `scripting` and `virtual-screen`. |
 | **Lua scripts** | Drop a `.lua` file in `scripts/` and it runs. Save it and it reloads. Good for personal glue. |
 | **Sandboxed plugins** | Rust compiled to WebAssembly components. One `.wasm` runs on every OS, and a plugin can call only what you approved at install. |
 | **Sidecars** | Bring any model or library as a local HTTP server in Python, Node.js or Rust. The node starts it, health-checks it, restarts it and can share it with your other devices. |
