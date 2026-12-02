@@ -1,6 +1,6 @@
 name: pages
 
-# Publishes site/ (with docs/screenshots/) to GitHub Pages. Turn it on once
+# Publishes site/ (with site/demo/ and docs/screenshots/) to GitHub Pages. Turn it on once
 # in Settings, Pages, Source: GitHub Actions.
 on:
   push:
@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p _site/screenshots
           cp site/index.html site/styles.css site/app.js _site/
+          cp -r site/demo _site/demo
           cp docs/screenshots/*.png _site/screenshots/
           touch _site/.nojekyll
       - uses: actions/configure-pages@v6

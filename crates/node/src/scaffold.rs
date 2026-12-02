@@ -624,6 +624,7 @@ mod tests {
                 port,
                 health_url: None,
                 startup_secs: 30,
+                idle_secs: None,
             };
             let sidecars = Sidecars::start([(name.clone(), config)].into(), None);
             let start = std::time::Instant::now();

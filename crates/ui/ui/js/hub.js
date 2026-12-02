@@ -5,6 +5,7 @@
 
 import { closeApp, openApp, renderApps, renderDrawer } from "./apps.js";
 import { isRecording, setupHotkeys } from "./chord.js";
+import { tilesChanged } from "./controls.js";
 import { badge, emptyState, h } from "./dom.js";
 import { problemCount, renderHome } from "./home.js";
 import { icon } from "./icons.js";
@@ -71,7 +72,8 @@ function toast(text, tone = "info") {
   el.replaceChildren(
     icon(error ? "error" : "check", { size: 15 }),
     h("span", { class: "toast-text" }, text),
-    error ? h("button", { class: "toast-action", onclick: () => { el.hidden = true; showLogs(""); } }, "Logs") : null,
+    // replaceChildren writes a null child as the text "null".
+    ...(error ? [h("button", { class: "toast-action", onclick: () => { el.hidden = true; showLogs(""); } }, "Logs")] : []),
   );
   el.hidden = false;
   clearTimeout(toastTimer);
@@ -338,6 +340,100 @@ function table(headers, rows) {
   );
 }
 
+// The sidecar turned off while something uses it: its row
+// asks before stopping it.
+let confirmStop = null;
+
+// "tts (this node, ipad); plugin dsh", from a sidecar's used_by.
+export function sidecarUsers(u) {
+  if (!u) return "";
+  const parts = [];
+  if (u.capabilities?.length) {
+    parts.push(`${u.capabilities.join(", ")} (${["this node", ...(u.peers ?? [])].join(", ")})`);
+  }
+  if (u.plugins?.length) parts.push(`${u.plugins.length > 1 ? "plugins" : "plugin"} ${u.plugins.join(", ")}`);
+  return parts.join("; ");
+}
+
+function setSidecar(s, on) {
+  confirmStop = null;
+  send({ cmd: on ? "enable" : "disable", sidecar: s.name });
+  render();
+}
+
+// A narrow table hides the label (CSS), so the title and aria-label carry it.
+function sidecarButton(label, iconName, onclick, opts = {}) {
+  return h(
+    "button",
+    { class: "btn sm", onclick, title: label, ...opts },
+    icon(iconName, { size: 13 }),
+    h("span", { class: "btn-label" }, label),
+  );
+}
+
+// Sleep or Wake, Restart, and Turn off or Turn on. Sleep stops the process
+// until the next call through the node; Turn off keeps it stopped, across
+// node restarts. Turning a plugin off never stops its sidecar, because peers
+// may call it; Turn off does, and asks first when anything uses the sidecar.
+function sidecarActions(s) {
+  const cmd = (c) => () => send({ cmd: c, sidecar: s.name });
+  if (s.disabled) {
+    return [sidecarButton("Turn on", "power", () => setSidecar(s, true), { "aria-label": `Turn on ${s.name}` })];
+  }
+  const asleep = s.state === "asleep";
+  return [
+    asleep
+      ? sidecarButton("Wake", "play", cmd("wake-sidecar"), { "aria-label": `Wake ${s.name}` })
+      : sidecarButton("Sleep", "moon", cmd("sleep-sidecar"), {
+          "aria-label": `Sleep ${s.name}`,
+          title: "Stop it until the next call, which starts it again",
+        }),
+    sidecarButton("Restart", "reload", cmd("restart-sidecar"), { "aria-label": `Restart ${s.name}` }),
+    sidecarButton(
+      "Turn off",
+      "power",
+      () => {
+        if (sidecarUsers(s.used_by)) {
+          confirmStop = s.name;
+          render();
+        } else {
+          setSidecar(s, false);
+        }
+      },
+      { "aria-label": `Turn off ${s.name}`, title: "Keep it stopped, across node restarts, until you turn it on" },
+    ),
+  ];
+}
+
+function confirmRow(s) {
+  return h(
+    "tr",
+    { class: "confirm-row" },
+    h(
+      "td",
+      { colSpan: 7 },
+      h(
+        "p",
+        { class: "error warn" },
+        `${s.name} is used by ${sidecarUsers(s.used_by)}. Once it stops, they get "unavailable" until you turn it back on.`,
+      ),
+      h(
+        "div",
+        { class: "confirm-actions" },
+        h("button", { class: "btn sm danger", onclick: () => setSidecar(s, false) }, `Turn off ${s.name}`),
+        h("button", { class: "btn sm", onclick: () => { confirmStop = null; render(); } }, "Keep it running"),
+      ),
+    ),
+  );
+}
+
+// "45 s", "10 min", "2 h": how long a sidecar stays up unused.
+function idleText(secs) {
+  if (secs < 120) return `${secs} s`;
+  if (secs < 7200) return `${Math.round(secs / 60)} min`;
+  return `${Math.round(secs / 3600)} h`;
+}
+
 function renderSidecars() {
   if (!model.connected || !model.status) return notRunning();
   const sidecars = model.status?.sidecars ?? [];
@@ -354,7 +450,7 @@ function renderSidecars() {
     // A narrow window drops PID and Restarts, and puts the last error under
     // the name, so Restart stays on screen.
     ["Name", "State", "Port", { text: "PID", cls: "opt" }, { text: "Restarts", cls: "opt" }, { text: "Last error", cls: "wide-only" }, ""],
-    sidecars.map((s) =>
+    sidecars.flatMap((s) => [
       h(
         "tr",
         {},
@@ -362,9 +458,11 @@ function renderSidecars() {
           "td",
           {},
           h("strong", {}, s.name),
+          sidecarUsers(s.used_by) ? h("div", { class: "meta small used-by" }, `Used by ${sidecarUsers(s.used_by)}`) : null,
           s.error ? h("div", { class: `narrow-only peer-error${s.state === "ready" ? " old" : ""}` }, lastError(s)) : null,
+          s.idle_secs ? h("div", { class: "meta small" }, `Sleeps after ${idleText(s.idle_secs)} unused`) : null,
         ),
-        h("td", {}, badge(s.state, s.state)),
+        h("td", {}, s.disabled ? badge("off", "off") : badge(s.state, s.state)),
         h("td", { class: "mono" }, s.port),
         h("td", { class: "mono opt" }, s.pid ?? "–"),
         h("td", { class: "opt" }, s.restarts),
@@ -373,10 +471,11 @@ function renderSidecars() {
         h(
           "td",
           {},
-          h("button", { class: "btn sm", onclick: () => send({ cmd: "restart-sidecar", sidecar: s.name }) }, icon("reload", { size: 13 }), "Restart"),
+          h("div", { class: "row-actions" }, ...sidecarActions(s)),
         ),
       ),
-    ),
+      confirmStop === s.name && !s.disabled ? confirmRow(s) : null,
+    ]),
   );
 }
 
@@ -611,6 +710,7 @@ function renderLogs() {
 function keepingFocus(draw) {
   const active = document.activeElement;
   const key = active?.dataset?.focus;
+  const inDrawer = !!active?.closest?.(".drawer");
   let start = null;
   let end = null;
   try {
@@ -622,9 +722,13 @@ function keepingFocus(draw) {
   draw();
   // Only when the redraw dropped the keyboard: a drawer that just opened
   // has already taken it.
-  if (!key || (document.activeElement && document.activeElement !== document.body)) return;
-  const again = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
-  if (!again) return;
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const again = key ? document.querySelector(`[data-focus="${CSS.escape(key)}"]`) : null;
+  if (!again) {
+    // Whatever had the keyboard in the drawer is gone: keep it in the drawer.
+    if (inDrawer) document.querySelector(".drawer .tabs button.on")?.focus({ preventScroll: true });
+    return;
+  }
   again.focus();
   try {
     if (start !== null) again.setSelectionRange(start, end);
@@ -717,6 +821,9 @@ async function main() {
   });
   listen("ui", (ui) => {
     model.ui = ui ?? { tiles: {}, widgets: {}, panels: [] };
+    // A live caption moves panels many times a second; tiles and widgets
+    // are all the hub draws, so only their changes redraw it.
+    if (!tilesChanged(model.ui)) return;
     if (view.current !== "logs" || view.open) render();
   });
   listen("logs", (lines) => {

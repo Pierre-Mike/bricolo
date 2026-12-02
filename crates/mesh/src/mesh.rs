@@ -131,6 +131,11 @@ pub struct PeerStatus {
     /// Unix seconds of the last connection or answered call either way.
     pub last_seen: Option<u64>,
     pub last_error: Option<String>,
+    /// For each capability this peer called on this node, Unix seconds of
+    /// its last call, since this node started. The hub uses it to warn
+    /// before stopping a sidecar a peer relies on.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub served: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -151,6 +156,8 @@ struct Link {
     incoming: Vec<Connection>,
     last_seen: Option<SystemTime>,
     last_error: Option<String>,
+    /// Capabilities this peer called here, and when it last did.
+    served: BTreeMap<String, SystemTime>,
     wake: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -438,6 +445,7 @@ impl Mesh {
                     incoming: Vec::new(),
                     last_seen: None,
                     last_error: None,
+                    served: BTreeMap::new(),
                     wake,
                     task,
                 },
@@ -465,6 +473,11 @@ impl Mesh {
                     incoming: l.incoming.len(),
                     last_seen: l.last_seen.and_then(unix),
                     last_error: l.last_error.clone(),
+                    served: l
+                        .served
+                        .iter()
+                        .filter_map(|(c, t)| Some((c.clone(), unix(*t)?)))
+                        .collect(),
                 })
                 .collect(),
         }
@@ -866,6 +879,10 @@ async fn serve_stream(
     };
     match header.kind {
         Kind::Call => {
+            s.with_link(&peer.name, |l| {
+                l.served
+                    .insert(header.capability.clone(), SystemTime::now());
+            });
             let providers = s.local.get().cloned();
             drop(s);
             let args =

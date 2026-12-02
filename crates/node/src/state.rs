@@ -1,10 +1,12 @@
-//! `<data>/state.toml`: the plugins and scripts turned off in the hub. The
+//! `<data>/state.toml`: the plugins, scripts and sidecars turned off in the
+//! hub or with `bricolo sidecar stop`. The
 //! node writes it; it lives next to `node.key` rather than in the config
 //! folder, because it is state, not configuration.
 //!
 //! ```toml
 //! disabled_plugins = ["window-tiler"]
 //! disabled_scripts = ["speak"]
+//! disabled_sidecars = ["dsh"]
 //! ```
 
 use std::collections::BTreeSet;
@@ -20,6 +22,8 @@ pub struct NodeState {
     pub disabled_plugins: BTreeSet<String>,
     #[serde(default)]
     pub disabled_scripts: BTreeSet<String>,
+    #[serde(default)]
+    pub disabled_sidecars: BTreeSet<String>,
 }
 
 impl NodeState {
@@ -62,6 +66,7 @@ mod tests {
         let state = NodeState {
             disabled_plugins: ["tiler".to_string()].into(),
             disabled_scripts: ["speak".to_string()].into(),
+            disabled_sidecars: ["dsh".to_string()].into(),
         };
         state.save(&path).unwrap();
         assert_eq!(NodeState::load(&path).unwrap(), state);

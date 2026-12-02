@@ -1,5 +1,7 @@
-//! `bricolo sidecar add|list|remove|reload|restart|logs`: edits the
+//! `bricolo sidecar add|list|remove|reload|restart|stop|start|logs`: edits the
 //! `[sidecars.<name>]` sections of node.toml and tells a running node.
+//! `stop` and `start` turn a sidecar off and on in `state.toml`, as the
+//! hub's switch does; node.toml stays as it is.
 //!
 //! node.toml is a file you edit by hand, so the edits go through
 //! `toml_edit`: comments, order and formatting outside the section stay as
@@ -16,10 +18,79 @@ use bricolo_runtime::Paths;
 use bricolo_runtime::manifest::valid_name;
 use bricolo_runtime::node_config::NodeConfig;
 use clap::{Args, Subcommand};
+use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
 use crate::NOT_RUNNING;
+use crate::state::NodeState;
+
+/// A peer counts as a user of a sidecar while its last call to a
+/// capability the sidecar serves is this recent.
+pub const RECENT_SECS: u64 = 24 * 60 * 60;
+
+/// What depends on one sidecar: the `used_by` of each sidecar in the
+/// status. Turning a plugin off never stops a sidecar, because peers may
+/// still call it; this is what the hub shows before the user does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Users {
+    /// `speech` or `tts`, when `[speech]` or `[tts]` names this sidecar.
+    pub capabilities: Vec<String>,
+    /// Plugins whose `[http] allow` reaches its port on this machine.
+    pub plugins: Vec<String>,
+    /// Peers that called one of `capabilities` here in the last
+    /// [`RECENT_SECS`].
+    pub peers: Vec<String>,
+}
+
+/// Works out [`Users`] from `node.toml` as read at start, each plugin's
+/// `[http] allow`, and when each peer last called each capability.
+pub fn users(
+    name: &str,
+    port: u16,
+    node: &NodeConfig,
+    http: &BTreeMap<String, Vec<String>>,
+    peers: &[(String, BTreeMap<String, u64>)],
+    now: u64,
+) -> Users {
+    let mut capabilities = Vec::new();
+    if node.speech.sidecar.as_deref() == Some(name) {
+        capabilities.push("speech".to_string());
+    }
+    if node.tts.sidecar.as_deref() == Some(name) {
+        capabilities.push("tts".to_string());
+    }
+    let plugins = http
+        .iter()
+        .filter(|(_, allow)| allow.iter().any(|a| local_port(a) == Some(port)))
+        .map(|(plugin, _)| plugin.clone())
+        .collect();
+    let peers = peers
+        .iter()
+        .filter(|(_, served)| {
+            capabilities.iter().any(|c| {
+                served
+                    .get(c)
+                    .is_some_and(|t| now.saturating_sub(*t) <= RECENT_SECS)
+            })
+        })
+        .map(|(peer, _)| peer.clone())
+        .collect();
+    Users {
+        capabilities,
+        plugins,
+        peers,
+    }
+}
+
+/// The port of an `[http] allow` entry on this machine, like
+/// `127.0.0.1:3080` or `localhost:3080`.
+fn local_port(entry: &str) -> Option<u16> {
+    let (host, port) = entry.rsplit_once(':')?;
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+        .then(|| port.parse().ok())
+        .flatten()
+}
 
 #[derive(Subcommand)]
 pub enum SidecarCommand {
@@ -34,6 +105,17 @@ pub enum SidecarCommand {
     Reload,
     /// Stop a running sidecar and start it again.
     Restart { name: String },
+    /// Turn a sidecar off: stop it and keep it stopped, across restarts,
+    /// until `bricolo sidecar start`. node.toml keeps its section.
+    Stop { name: String },
+    /// Turn a sidecar back on, or start one waiting to restart at once.
+    Start { name: String },
+    /// Wake a sleeping sidecar before a call needs it.
+    Wake { name: String },
+    /// Put a sidecar to sleep now: stop its process until the next call
+    /// through the node, or `bricolo sidecar wake`. Unlike stop, it stays
+    /// on, and a node restart starts it again.
+    Sleep { name: String },
     /// Print the end of a sidecar's output: <data>/logs/sidecar-<name>.log.
     Logs {
         name: String,
@@ -68,6 +150,10 @@ pub struct AddArgs {
     /// error. Default 120.
     #[arg(long)]
     pub startup_secs: Option<u64>,
+    /// Sleep after this many seconds without a call through the node,
+    /// and wake on the next one. Default: always on.
+    #[arg(long)]
+    pub idle_secs: Option<u64>,
     /// An environment variable, KEY=VALUE. Repeatable.
     #[arg(long = "env")]
     pub env: Vec<String>,
@@ -122,6 +208,10 @@ pub fn main(paths: &Paths, command: SidecarCommand) -> Result<ExitCode> {
                 None => Ok(not_running(paths)),
             }
         }
+        SidecarCommand::Wake { name } => doze(paths, &name, "wake-sidecar", "waking"),
+        SidecarCommand::Sleep { name } => doze(paths, &name, "sleep-sidecar", "sleeping"),
+        SidecarCommand::Stop { name } => switch(paths, &name, false),
+        SidecarCommand::Start { name } => switch(paths, &name, true),
         SidecarCommand::Logs { name, lines } => {
             let log = paths.logs_dir().join(format!("sidecar-{name}.log"));
             let text = std::fs::read_to_string(&log)
@@ -147,6 +237,9 @@ pub fn to_config(args: &AddArgs, cwd: &Path) -> Result<SidecarConfig> {
     }
     if args.port == 0 {
         bail!("--port must be a port number from 1 to 65535");
+    }
+    if args.idle_secs == Some(0) {
+        bail!("--idle-secs must be at least 1");
     }
     let absolute = |s: &str| -> String {
         let path = Path::new(s);
@@ -180,6 +273,7 @@ pub fn to_config(args: &AddArgs, cwd: &Path) -> Result<SidecarConfig> {
         port: args.port,
         health_url: args.health_url.clone(),
         startup_secs: args.startup_secs.unwrap_or(120),
+        idle_secs: args.idle_secs,
     })
 }
 
@@ -219,6 +313,9 @@ pub fn add(text: &str, name: &str, config: &SidecarConfig, force: bool) -> Resul
     }
     if config.startup_secs != 120 {
         table.insert("startup_secs", value(config.startup_secs as i64));
+    }
+    if let Some(idle) = config.idle_secs {
+        table.insert("idle_secs", value(idle as i64));
     }
     if !config.env.is_empty() {
         let mut env = InlineTable::new();
@@ -272,6 +369,107 @@ pub(crate) fn write(file: &Path, text: &str) -> Result<()> {
     std::fs::rename(&tmp, file).with_context(|| format!("cannot replace {}", file.display()))
 }
 
+/// `bricolo sidecar wake` and `sleep`: only through a running node.
+fn doze(paths: &Paths, name: &str, cmd: &str, verb: &str) -> Result<ExitCode> {
+    match node_request(paths, json!({ "cmd": cmd, "sidecar": name })) {
+        Some(answer) if answer.get("error").is_none() => {
+            println!("{verb} {name}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(answer) => {
+            eprintln!("error: {}", answer["error"].as_str().unwrap_or_default());
+            Ok(ExitCode::FAILURE)
+        }
+        None => Ok(not_running(paths)),
+    }
+}
+
+/// `bricolo sidecar stop` and `start`: through the running node, or in
+/// `state.toml` for the next start.
+fn switch(paths: &Paths, name: &str, on: bool) -> Result<ExitCode> {
+    let cmd = if on { "enable" } else { "disable" };
+    let verb = if on { "started" } else { "stopped" };
+    match node_request(paths, json!({ "cmd": cmd, "sidecar": name })) {
+        Some(answer) => {
+            if let Some(error) = answer.get("error") {
+                eprintln!("error: {}", error.as_str().unwrap_or_default());
+                return Ok(ExitCode::FAILURE);
+            }
+            println!("{verb} {name}");
+            if !on {
+                warn_users(paths, name);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        None => {
+            let config = parse(&read(&paths.node_toml())?).context("cannot read node.toml")?;
+            if !config.sidecars.contains_key(name) {
+                bail!("no sidecar named {name} in {}", paths.node_toml().display());
+            }
+            let file = paths.state_toml();
+            let mut state = NodeState::load(&file)?;
+            if on {
+                state.disabled_sidecars.remove(name);
+            } else {
+                state.disabled_sidecars.insert(name.to_string());
+            }
+            state.save(&file)?;
+            let when = if on { "starts" } else { "stays off" };
+            println!("no node is running; {name} {when} at the next `bricolo run`");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// After a stop: who loses the sidecar.
+fn warn_users(paths: &Paths, name: &str) {
+    let Some(status) = node_request(paths, json!({ "cmd": "status" })) else {
+        return;
+    };
+    let Some(s) = status["sidecars"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["name"] == name))
+    else {
+        return;
+    };
+    if let Some(line) = users_line(&s["used_by"]) {
+        println!(
+            "it was used by {line}; they get `unavailable` until `bricolo sidecar start {name}`"
+        );
+    }
+}
+
+/// "tts (this node, ipad); plugin dsh", or `None` when nothing uses it.
+fn users_line(used_by: &Value) -> Option<String> {
+    let list = |key: &str| -> Vec<String> {
+        used_by[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (caps, plugins, peers) = (list("capabilities"), list("plugins"), list("peers"));
+    let mut parts = Vec::new();
+    if !caps.is_empty() {
+        let who: Vec<String> = std::iter::once("this node".to_string())
+            .chain(peers)
+            .collect();
+        parts.push(format!("{} ({})", caps.join(", "), who.join(", ")));
+    }
+    if !plugins.is_empty() {
+        let word = if plugins.len() > 1 {
+            "plugins"
+        } else {
+            "plugin"
+        };
+        parts.push(format!("{word} {}", plugins.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 fn list(paths: &Paths) -> Result<()> {
     let text = read(&paths.node_toml())?;
     let config = parse(&text).context("cannot read node.toml")?;
@@ -285,10 +483,15 @@ fn list(paths: &Paths) -> Result<()> {
         println!("no sidecars in {}", paths.node_toml().display());
         return Ok(());
     }
+    let off = NodeState::load(&paths.state_toml())
+        .map(|s| s.disabled_sidecars)
+        .unwrap_or_default();
     println!("{:<16} {:<6} {:<11} command", "name", "port", "state");
     for (name, c) in &config.sidecars {
         let state = match states.get(name) {
+            Some(s) if s["disabled"] == json!(true) => "off".to_string(),
             Some(s) => s["state"].as_str().unwrap_or("?").to_string(),
+            None if states.is_empty() && off.contains(name) => "off".into(),
             None if states.is_empty() => "-".into(),
             None => "not loaded".into(),
         };
@@ -300,6 +503,9 @@ fn list(paths: &Paths) -> Result<()> {
         println!("{name:<16} {:<6} {state:<11} {command}", c.port);
         if let Some(error) = states.get(name).and_then(|s| s["error"].as_str()) {
             println!("{:<16} last error: {error}", "");
+        }
+        if let Some(line) = states.get(name).and_then(|s| users_line(&s["used_by"])) {
+            println!("{:<16} used by: {line}", "");
         }
     }
     if states.is_empty() {
@@ -408,6 +614,7 @@ sidecar = \"stt\"
         a.cwd = Some("ocr".into());
         a.env = vec!["MODEL=small".into(), "A=b=c".into()];
         a.startup_secs = Some(300);
+        a.idle_secs = Some(600);
         let config = to_config(&a, Path::new("/work")).unwrap();
         // Joined like the code does, so the separators match on Windows.
         let work = Path::new("/work");
@@ -428,6 +635,7 @@ sidecar = \"stt\"
         // command is checked after parsing, below.
         assert!(out.contains("[sidecars.ocr]\ncommand = "), "{out}");
         assert!(out.contains("startup_secs = 300"), "{out}");
+        assert!(out.contains("idle_secs = 600"), "{out}");
         assert!(!out.contains("\n[sidecars]\n"), "{out}");
         let parsed = parse(&out).unwrap();
         assert_eq!(parsed.sidecars["ocr"], config);
@@ -452,6 +660,9 @@ sidecar = \"stt\"
         let cwd = Path::new("/w");
         assert!(to_config(&args("Bad_Name", "x", 1), cwd).is_err());
         assert!(to_config(&args("ok", "x", 0), cwd).is_err());
+        let mut never = args("ok", "x", 8800);
+        never.idle_secs = Some(0);
+        assert!(to_config(&never, cwd).is_err());
         let mut a = args("ok", "x", 1);
         a.env = vec!["NOEQUALS".into()];
         assert!(to_config(&a, cwd).is_err());
@@ -472,5 +683,47 @@ sidecar = \"stt\"
         // [speech] names stt.
         let err = remove(NODE_TOML, "stt").unwrap_err();
         assert!(format!("{err:#}").contains("[speech]"), "{err:#}");
+    }
+
+    #[test]
+    fn users_come_from_speech_tts_http_allow_and_recent_peer_calls() {
+        let node = parse(NODE_TOML).unwrap();
+        let http = BTreeMap::from([
+            ("dictate".to_string(), vec!["127.0.0.1:8765".to_string()]),
+            ("dsh".to_string(), vec!["localhost:3080".to_string()]),
+            ("web".to_string(), vec!["example.com:8765".to_string()]),
+        ]);
+        let now = 1_000_000;
+        let peers = vec![
+            (
+                "ipad".to_string(),
+                BTreeMap::from([("speech".to_string(), now - 60)]),
+            ),
+            (
+                "old".to_string(),
+                BTreeMap::from([("speech".to_string(), now - RECENT_SECS - 1)]),
+            ),
+            ("pi".to_string(), BTreeMap::from([("tts".to_string(), now)])),
+        ];
+        let stt = users("stt", 8765, &node, &http, &peers, now);
+        assert_eq!(
+            stt,
+            Users {
+                capabilities: vec!["speech".into()],
+                plugins: vec!["dictate".into()],
+                peers: vec!["ipad".into()],
+            }
+        );
+        assert_eq!(
+            users_line(&serde_json::to_value(&stt).unwrap()).as_deref(),
+            Some("speech (this node, ipad); plugin dictate")
+        );
+        // A plain sidecar: only the plugin that reaches its port.
+        let dsh = users("dsh", 3080, &node, &http, &peers, now);
+        assert_eq!(dsh.plugins, ["dsh"]);
+        assert!(dsh.capabilities.is_empty() && dsh.peers.is_empty());
+        assert_eq!(users_line(&json!({})), None);
+        assert_eq!(local_port("[::1]:9"), Some(9));
+        assert_eq!(local_port("127.0.0.1"), None);
     }
 }

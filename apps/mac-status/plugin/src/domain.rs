@@ -17,7 +17,7 @@ impl Settings {
             .ok()
             .and_then(|c| c["every_ms"].as_u64())
             .and_then(|ms| u32::try_from(ms).ok())
-            .unwrap_or(10_000)
+            .unwrap_or(2_000)
             .max(1_000);
         Settings { every_ms }
     }
@@ -29,10 +29,10 @@ pub fn battery(battery: Option<u8>, plugged_in: bool) -> Option<String> {
     battery.map(|b| format!("Battery {b}%, {detail}"))
 }
 
-/// "Memory 62%, 20 of 32 GB" from vm_stat's output and hw.memsize. Used
-/// memory is Activity Monitor's "Memory Used": app memory, wired and
+/// Used and total memory in bytes, from vm_stat's output and hw.memsize.
+/// Used memory is Activity Monitor's "Memory Used": app memory, wired and
 /// compressed.
-pub fn memory(vm_stat: &str, memsize: &str) -> Option<String> {
+pub fn memory_bytes(vm_stat: &str, memsize: &str) -> Option<(f64, f64)> {
     let total = memsize.trim().parse::<f64>().ok().filter(|t| *t > 0.0)?;
     let mut page = 4096.0;
     let mut v = HashMap::new();
@@ -48,12 +48,102 @@ pub fn memory(vm_stat: &str, memsize: &str) -> Option<String> {
     let app = (get("Anonymous pages") - get("Pages purgeable")).max(0.0);
     let used =
         ((app + get("Pages wired down") + get("Pages occupied by compressor")) * page).min(total);
-    Some(format!(
-        "Memory {}%, {:.0} of {:.0} GB",
-        (100.0 * used / total + 0.5).floor(),
-        used / GB,
-        total / GB
-    ))
+    Some((used, total))
+}
+
+/// `part` of `whole` as a whole percent, 0 to 100.
+pub fn percent(part: f64, whole: f64) -> u8 {
+    if whole <= 0.0 {
+        return 0;
+    }
+    (100.0 * part / whole + 0.5).floor().clamp(0.0, 100.0) as u8
+}
+
+/// Whole-machine CPU use, 0 to 100, from each process's percent of one
+/// core and the number of cores.
+pub fn cpu_total(per_process: &[f32], cores: u32) -> u8 {
+    let sum: f64 = per_process.iter().map(|c| f64::from(c.max(0.0))).sum();
+    percent(sum, 100.0 * f64::from(cores.max(1)))
+}
+
+/// GPU use, 0 to 100, from `ioreg -r -d 1 -c IOAccelerator`: the highest
+/// `"Device Utilization %"=N` it lists; none when it lists no GPU.
+pub fn gpu(ioreg: &str) -> Option<u8> {
+    const KEY: &str = "\"Device Utilization %\"=";
+    ioreg
+        .match_indices(KEY)
+        .filter_map(|(i, _)| {
+            let digits: String = ioreg[i + KEY.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u32>().ok()
+        })
+        .max()
+        .map(|n| n.min(100) as u8)
+}
+
+/// A process as the widget and the kill list show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proc {
+    pub pid: u32,
+    pub name: String,
+    pub cpu: f32,
+    pub memory: u64,
+}
+
+/// "1.2 GB" or "340 MB".
+pub fn bytes(n: u64) -> String {
+    let n = n as f64;
+    if n >= GB {
+        format!("{:.1} GB", n / GB)
+    } else {
+        format!("{:.0} MB", n / (1024.0 * 1024.0))
+    }
+}
+
+/// The busiest `n` processes, by CPU then memory.
+pub fn top(procs: &[Proc], n: usize) -> Vec<Proc> {
+    let mut v = procs.to_vec();
+    v.sort_by(|a, b| {
+        b.cpu
+            .total_cmp(&a.cpu)
+            .then(b.memory.cmp(&a.memory))
+            .then(a.pid.cmp(&b.pid))
+    });
+    v.truncate(n);
+    v
+}
+
+/// A widget row: the name, and "45% · 1.2 GB".
+pub fn proc_row(p: &Proc) -> (String, String) {
+    (
+        p.name.clone(),
+        format!("{:.0}% · {}", p.cpu, bytes(p.memory)),
+    )
+}
+
+/// A choice-list entry: "Safari  45% · 1.2 GB  (pid 812)".
+pub fn proc_choice(p: &Proc) -> String {
+    format!(
+        "{}  {:.0}% · {}  (pid {})",
+        p.name,
+        p.cpu,
+        bytes(p.memory),
+        p.pid
+    )
+}
+
+/// The tile's status line.
+pub fn status_line(cpu: u8, gpu: Option<u8>, mem: Option<u8>) -> String {
+    let mut parts = vec![format!("CPU {cpu}%")];
+    if let Some(g) = gpu {
+        parts.push(format!("GPU {g}%"));
+    }
+    if let Some(m) = mem {
+        parts.push(format!("Memory {m}%"));
+    }
+    parts.join(" · ")
 }
 
 /// The page size in vm_stat's first line: "... (page size of 16384 bytes)".
@@ -142,31 +232,28 @@ Pages occupied by compressor:            100000.
     #[test]
     fn memory_counts_app_wired_and_compressed() {
         // (900000 - 10000 + 200000 + 100000) * 16384 bytes, of 32 GiB.
-        let total = (32u64 << 30).to_string();
-        assert_eq!(
-            memory(VM_STAT, &total).as_deref(),
-            Some("Memory 57%, 18 of 32 GB")
-        );
+        let total = 32u64 << 30;
+        let (used, t) = memory_bytes(VM_STAT, &total.to_string()).unwrap();
+        assert_eq!(used, 1_190_000.0 * 16384.0);
+        assert_eq!(percent(used, t), 57);
     }
 
     #[test]
     fn memory_caps_used_at_total_and_needs_memsize() {
-        let total = (8u64 << 30).to_string();
+        let total = (8u64 << 30) as f64;
         assert_eq!(
-            memory(VM_STAT, &total).as_deref(),
-            Some("Memory 100%, 8 of 8 GB")
+            memory_bytes(VM_STAT, &total.to_string()),
+            Some((total, total))
         );
-        assert_eq!(memory(VM_STAT, ""), None);
-        assert_eq!(memory(VM_STAT, "0"), None);
+        assert_eq!(memory_bytes(VM_STAT, ""), None);
+        assert_eq!(memory_bytes(VM_STAT, "0"), None);
     }
 
     #[test]
     fn memory_defaults_to_4k_pages() {
         let vm = "Anonymous pages: 262144.\n";
-        assert_eq!(
-            memory(vm, &(4u64 << 30).to_string()).as_deref(),
-            Some("Memory 25%, 1 of 4 GB")
-        );
+        let (used, total) = memory_bytes(vm, &(4u64 << 30).to_string()).unwrap();
+        assert_eq!(percent(used, total), 25);
     }
 
     #[test]
@@ -205,14 +292,65 @@ Pages occupied by compressor:            100000.
         assert!(rows(&[None, None, None]).is_empty());
     }
 
+    fn p(pid: u32, name: &str, cpu: f32, mb: u64) -> Proc {
+        Proc {
+            pid,
+            name: name.into(),
+            cpu,
+            memory: mb << 20,
+        }
+    }
+
+    #[test]
+    fn cpu_total_divides_by_cores_and_caps() {
+        assert_eq!(cpu_total(&[50.0, 150.0], 4), 50);
+        assert_eq!(cpu_total(&[900.0], 4), 100);
+        assert_eq!(cpu_total(&[], 8), 0);
+        assert_eq!(cpu_total(&[-3.0, 10.0], 0), 10);
+    }
+
+    #[test]
+    fn gpu_reads_the_busiest_accelerator() {
+        let one = r#"| "PerformanceStatistics" = {"Renderer Utilization %"=17,"Device Utilization %"=18,"Tiler Utilization %"=4}"#;
+        assert_eq!(gpu(one), Some(18));
+        let two = format!("{one}\n{}", one.replace("=18", "=63"));
+        assert_eq!(gpu(&two), Some(63));
+        assert_eq!(gpu("no gpu here"), None);
+    }
+
+    #[test]
+    fn top_sorts_by_cpu_then_memory() {
+        let v = [p(1, "a", 1.0, 10), p(2, "b", 30.0, 5), p(3, "c", 1.0, 900)];
+        let t = top(&v, 2);
+        assert_eq!(t.iter().map(|x| x.pid).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn formats_processes() {
+        assert_eq!(bytes(340 << 20), "340 MB");
+        assert_eq!(bytes(1288 << 20), "1.3 GB");
+        let x = p(812, "Safari", 45.4, 340);
+        assert_eq!(proc_row(&x), ("Safari".into(), "45% · 340 MB".into()));
+        assert_eq!(proc_choice(&x), "Safari  45% · 340 MB  (pid 812)");
+    }
+
+    #[test]
+    fn status_line_skips_what_is_missing() {
+        assert_eq!(
+            status_line(23, Some(18), Some(62)),
+            "CPU 23% · GPU 18% · Memory 62%"
+        );
+        assert_eq!(status_line(5, None, None), "CPU 5%");
+    }
+
     #[test]
     fn settings_fall_back_to_defaults() {
-        assert_eq!(Settings::from_json("{}").every_ms, 10_000);
+        assert_eq!(Settings::from_json("{}").every_ms, 2_000);
         assert_eq!(
             Settings::from_json(r#"{"every_ms":60000}"#).every_ms,
             60_000
         );
         assert_eq!(Settings::from_json(r#"{"every_ms":5}"#).every_ms, 1_000);
-        assert_eq!(Settings::from_json("junk").every_ms, 10_000);
+        assert_eq!(Settings::from_json("junk").every_ms, 2_000);
     }
 }

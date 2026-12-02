@@ -187,6 +187,7 @@ export function hotkeyChip({ kind, name, id, chord, asked, send }) {
     {
       class: `chip hotkey${isRecordingThis ? " recording" : ""}${asked ? " changed" : ""}`,
       title,
+      "data-focus": `chip:${key}`,
       "aria-label": `Shortcut ${label ?? ""} ${chord}. Click to change.`,
       onclick: () => {
         recording = isRecordingThis ? null : target;

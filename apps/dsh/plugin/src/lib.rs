@@ -1,10 +1,13 @@
 //! dsh: a hub tile for the DeepSeek Harness web server, which runs as the
 //! `dsh` sidecar (`dsh --profile web --no-open --port 3080`). It opens the
-//! web UI with its login token and restarts the server.
+//! web UI with its login token, and turns the server on, off or restarts
+//! it through `bricolo sidecar start|stop|restart dsh`.
 //!
-//! A port of the dsh.lua script. The node starts the server, restarts it
-//! when it dies and stops it with the node, so the tile has no on/off
-//! switch. `domain.rs` holds the logic as plain functions, tested with
+//! A port of the dsh.lua script. The node owns the server: it starts it,
+//! restarts it when it dies and stops it with the node. Turning this
+//! plugin off leaves the server running, since peers may use it; the
+//! Server switch is what stops it, across restarts of the node.
+//! `domain.rs` holds the logic as plain functions, tested with
 //! `cargo test`. This file is the adapter: it calls the capabilities and
 //! passes their results to the domain.
 //!
@@ -69,12 +72,14 @@ async fn open_ui() {
     }
 }
 
-async fn restart() {
-    if !STATE.with_borrow_mut(|s| s.begin_restart()) {
+/// Runs `bricolo sidecar <action> dsh`, showing `busy` until a poll sees the
+/// server reach the new state.
+async fn sidecar(action: &str, busy: &str) {
+    if !STATE.with_borrow_mut(|s| s.begin(busy)) {
         return;
     }
     draw();
-    let args: Vec<String> = vec!["sidecar".into(), "restart".into(), "dsh".into()];
+    let args: Vec<String> = vec!["sidecar".into(), action.into(), "dsh".into()];
     let failed = match shell::run(settings().bricolo, args, vec![]).await {
         Ok(r) if r.code == Some(0) => None,
         Ok(r) => Some(r.stderr),
@@ -82,7 +87,13 @@ async fn restart() {
     };
     if let Some(why) = failed {
         STATE.with_borrow_mut(|s| s.busy = None);
-        toast(format!("Cannot restart dsh: {}", why.trim()));
+        draw();
+        toast(format!("Cannot {action} dsh: {}", why.trim()));
+        return;
+    }
+    // A stop has returned once the process is gone; a start takes longer.
+    if action == "stop" {
+        poll().await;
     }
     for s in domain::RETRY_SECS {
         timer::after(s * 1000);
@@ -100,7 +111,7 @@ fn toast(text: String) {
 }
 
 fn draw() {
-    let status = STATE.with_borrow(|s| s.status(&settings().base()));
+    let (status, on) = STATE.with_borrow(|s| (s.status(&settings().base()), s.switch_on()));
     let button = |id: &str, label: &str| ui::Button {
         id: id.into(),
         label: label.into(),
@@ -108,7 +119,11 @@ fn draw() {
     let tile = ui::Tile {
         title: "DSH".into(),
         status_text: status,
-        switches: vec![],
+        switches: vec![ui::Switch {
+            id: "server".into(),
+            label: "Server".into(),
+            on,
+        }],
         buttons: vec![
             button("open", "Open the web UI"),
             button("restart", "Restart"),
@@ -143,9 +158,16 @@ impl Guest for Plugin {
             Event::Timer(_) => poll().await,
             Event::Ui(UiEvent::Button(id)) => match id.as_str() {
                 "open" => open_ui().await,
-                "restart" => restart().await,
+                "restart" => sidecar("restart", domain::RESTARTING).await,
                 _ => poll().await,
             },
+            Event::Ui(UiEvent::Switch(s)) if s.id == "server" => {
+                if s.on {
+                    sidecar("start", domain::STARTING).await
+                } else {
+                    sidecar("stop", domain::STOPPING).await
+                }
+            }
             _ => {}
         }
     }

@@ -1,7 +1,8 @@
 /// Synthetic key presses on this device: shortcuts and typed text. Always
 /// runs on this node, never on a peer. On macOS it needs the Accessibility
 /// permission (else `denied`); on Linux an X11 session with the XTEST
-/// extension (on Wayland and without a display, `unavailable`).
+/// extension (on Wayland and without a display, `unavailable`). On Windows
+/// it answers `denied` when the focused app runs as administrator.
 interface keyboard {
   use types.{call-error};
 

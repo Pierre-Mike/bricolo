@@ -26,7 +26,9 @@ For each `[sidecars.<name>]` in `node.toml`, one supervisor:
 4. Restarts the process when it exits, after 1 s, doubling to 60 s. One that ran for 60 s restarts after 1 s.
 5. On shutdown, after the plugins and scripts stop, sends SIGTERM to the group, then SIGKILL after 3 s.
 
-States in `bricolo status` and `bricolo sidecar list`: `starting`, `ready`, `unhealthy` (was ready, now fails its check, still running), `restarting` and `stopped`. `startup_secs` (default 120) only decides when a slow start shows an error; the node never kills a sidecar that is still loading.
+States in `bricolo status` and `bricolo sidecar list`: `starting`, `ready`, `unhealthy` (was ready, now fails its check, still running), `restarting`, `asleep` and `stopped`. `startup_secs` (default 120) only decides when a slow start shows an error; the node never kills a sidecar that is still loading.
+
+With `idle_secs`, a sidecar sleeps: it starts `asleep` with no process, the first call through the node (`http`, `speech`, `tts`) starts it and waits until it is ready, and it stops again after `idle_secs` with no call. Use it for a sidecar that loads a large model and is called now and then. Leave it out for one that must answer fast, or that a browser opens directly, since a call that skips the node does not wake it.
 
 `bricolo sidecar add` and `bricolo sidecar remove` edit `node.toml` and ask a running node to apply the change at once (`bricolo sidecar reload` does the same after a hand edit). New sidecars start, removed ones stop, changed ones restart, the others keep running.
 
@@ -73,6 +75,10 @@ Other commands:
 bricolo sidecar add <name> --force --command ... --port ...   # replace: new command, port or env
 bricolo sidecar add <name> ... --env MODEL=small --env THREADS=4 --cwd ~/src/ocr --startup-secs 600
 bricolo sidecar restart <name>                 # after you change its code
+bricolo sidecar stop <name>                    # turn it off, across node restarts
+bricolo sidecar start <name>                   # turn it back on
+bricolo sidecar wake <name>                    # start a sleeping one before a call needs it
+bricolo sidecar sleep <name>                   # stop it until the next call starts it again
 bricolo sidecar remove <name>                  # refuses while [speech] or [tts] names it
 bricolo sidecar reload                         # after you edit node.toml by hand
 bricolo sidecar logs <name> -n 100
@@ -90,6 +96,7 @@ cwd = "/Users/me/src/ocr"                 # optional
 port = 8810
 health_url = "http://127.0.0.1:8810/health"   # optional; this is the default
 startup_secs = 120                        # optional
+idle_secs = 600                           # optional: sleep after 10 minutes unused
 env = { MODEL = "small" }                 # optional
 ```
 

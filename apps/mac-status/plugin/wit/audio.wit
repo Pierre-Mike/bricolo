@@ -20,7 +20,8 @@ interface audio {
   }
 
   /// Starts playing the file at `path`: WAV, AIFF, MP3, AAC or M4A, and on
-  /// Linux whatever ffmpeg reads. The path must be readable under one of
+  /// Linux whatever ffmpeg reads. Windows has no backend yet and answers
+  /// `unavailable`. The path must be readable under one of
   /// the plugin's `disk:` grants or in its data folder. Returns the
   /// sound's id.
   play: async func(path: string, options: play-options) -> result<u64, call-error>;

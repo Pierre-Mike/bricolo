@@ -127,14 +127,30 @@ bricolo new-script rev-clip --template sidecar-client --port 8810
 
 | Command | What it does |
 |---|---|
-| `bricolo sidecar add <name> --command <program> --port <n> [--args ...] [-- args] [--cwd] [--env K=V] [--health-url] [--startup-secs] [--force]` | Adds `[sidecars.<name>]` to `node.toml`, or replaces it with `--force`. Keeps the file's comments. Refuses a port another sidecar uses |
+| `bricolo sidecar add <name> --command <program> --port <n> [--args ...] [-- args] [--cwd] [--env K=V] [--health-url] [--startup-secs] [--idle-secs] [--force]` | Adds `[sidecars.<name>]` to `node.toml`, or replaces it with `--force`. Keeps the file's comments. Refuses a port another sidecar uses |
 | `bricolo sidecar remove <name>` | Removes it; refuses while `[speech]` or `[tts]` names it |
-| `bricolo sidecar list` | Each sidecar's port, state and command; the last error if any |
+| `bricolo sidecar list` | Each sidecar's port, state and command, the last error if any, and what uses it |
 | `bricolo sidecar reload` | Makes a running node reread `node.toml` after a hand edit |
 | `bricolo sidecar restart <name>` | Stops and starts it, after a code change |
+| `bricolo sidecar stop <name>` | Turns it off: stops it and keeps it stopped across node restarts. `node.toml` keeps its section |
+| `bricolo sidecar start <name>` | Turns it back on, or starts at once one that waits to restart after a crash |
+| `bricolo sidecar wake <name>` | Wakes a sleeping sidecar before a call needs it |
+| `bricolo sidecar sleep <name>` | Stops it now; the next call through the node starts it again. Unlike `stop`, it stays on, and a node restart starts it |
 | `bricolo sidecar logs <name> [-n N]` | Its stdout and stderr, from `<data>/logs/sidecar-<name>.log` |
 
 `add` and `remove` tell a running node at once: new sidecars start, removed ones stop, changed ones restart, and the rest keep running. `[speech]` and `[tts]` are read when the node starts, so a change there needs a node restart.
+
+A sidecar runs on its own, apart from the scripts and plugins that call it. Turning a plugin off leaves its sidecar running, because other apps or other nodes may still call it: a peer calling `speech` or `tts` here reaches the sidecar `[speech]` or `[tts]` names. To stop one, use `bricolo sidecar stop` or Turn off in the hub's Sidecars view. To free its memory only until the next call, use `bricolo sidecar sleep` or Sleep instead. `stop` and `start` record the choice in `<data>/state.toml`, so it holds when no node runs. The Sidecars view and `bricolo sidecar list` show what uses each sidecar: `[speech]` or `[tts]` on this node, the peers that called that capability here in the last 24 hours, and the plugins whose `[http] allow` reaches its port. The hub asks before stopping a sidecar with users.
+
+A sidecar that holds a large model can sleep when nothing uses it. Set `idle_secs` in its section, or pass `--idle-secs` to `bricolo sidecar add`:
+
+```toml
+[sidecars.sam3]
+# ...
+idle_secs = 600   # stop after 10 minutes without a call; start again on the next one
+```
+
+It starts `asleep`, with no process. The first call through the node starts it and waits until it is ready, up to `startup_secs`, so that call takes as long as the model takes to load. After `idle_secs` with no call, the node stops it and frees its memory. Calls through `http`, `speech` and `tts` wake it, including calls from peers. A browser or another program on its port does not, so leave `idle_secs` out for a sidecar with a web page, and for one that must answer fast, such as dictation's speech server.
 
 The conventions a sidecar should follow:
 

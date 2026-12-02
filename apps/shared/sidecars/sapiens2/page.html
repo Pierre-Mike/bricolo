@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sapiens2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --muted: #6e6e73;
+    --line: #d2d2d7; --accent: #0a84ff; --err: #d70015; --ok: #248a3d;
+    --check-a: #e8e8ed; --check-b: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1c1e; --card: #2c2c2e; --text: #f5f5f7; --muted: #98989d;
+            --line: #3a3a3c; --err: #ff453a; --ok: #30d158;
+            --check-a: #3a3a3c; --check-b: #2c2c2e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, sans-serif;
+         background: var(--bg); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 6px; }
+  #health { color: var(--muted); margin: 0 0 20px; font-size: 12.5px; }
+  #health.ok::before { content: "● "; color: var(--ok); }
+  #health.wait::before { content: "● "; color: var(--muted); }
+  #health.err { color: var(--err); }
+  #drop { border: 2px dashed var(--line); border-radius: 14px; background: var(--card);
+          padding: 36px 20px; text-align: center; cursor: pointer; transition: border-color .15s; }
+  #drop.over, #drop:focus-visible { border-color: var(--accent); outline: none; }
+  #drop b { display: block; font-size: 16px; margin-bottom: 4px; }
+  #drop span { color: var(--muted); }
+  .opts { display: flex; gap: 10px 18px; align-items: center; margin: 14px 2px 22px; color: var(--muted);
+          flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label { padding: 4px 12px; cursor: pointer; color: var(--text); }
+  .seg input:checked + label { background: var(--accent); color: #fff; }
+  .seg input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .opts input[type=text], .opts input[type=number] { padding: 4px 6px; border: 1px solid var(--line);
+          border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
+  #keep { width: 220px; }
+  #minScore { width: 64px; }
+  .job { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+         margin-bottom: 16px; overflow: hidden; }
+  .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+          border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .name { font-weight: 600; flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .status.err { color: var(--err); }
+  button { font: inherit; border: 1px solid var(--line); background: transparent; color: var(--text);
+           border-radius: 7px; padding: 3px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  .images { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; padding: 12px; }
+  .images:empty { display: none; }
+  figure { margin: 0; }
+  figure img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); }
+  figure.check img { background: repeating-conic-gradient(var(--check-a) 0 25%, var(--check-b) 0 50%) 0 0 / 16px 16px; }
+  figcaption { color: var(--muted); font-size: 12px; margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; }
+  figcaption a { color: var(--accent); text-decoration: none; }
+  .details { padding: 0 14px 14px; display: grid; gap: 10px; }
+  .details:empty { display: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .legend em { color: var(--muted); font-style: normal; font-variant-numeric: tabular-nums; }
+  .person { font-size: 12.5px; color: var(--muted); }
+  .person b { color: var(--text); font-weight: 600; }
+  pre { margin: 0; padding: 10px; max-height: 260px; overflow: auto; border-radius: 8px;
+        border: 1px solid var(--line); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .msg { padding: 12px 14px; color: var(--err); white-space: pre-wrap; }
+  .msg:empty { display: none; }
+  #live { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          margin: 0 0 22px; overflow: hidden; }
+  #live .head { border-bottom: 1px solid var(--line); }
+  #live .head b { flex: 1; }
+  #live .stats { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  #live .controls { display: flex; gap: 10px 16px; flex-wrap: wrap; align-items: center; color: var(--muted);
+          padding: 10px 14px; }
+  #live select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px;
+          background: var(--card); color: var(--text); }
+  #stage { position: relative; display: none; background: #000; }
+  #stage.on { display: block; }
+  #stage.mirror { transform: scaleX(-1); }
+  #stage video, #stage canvas { display: block; width: 100%; height: auto; }
+  #stage canvas { position: absolute; inset: 0; height: 100%; }
+  #liveMsg { padding: 0 14px 12px; color: var(--err); }
+  #liveMsg:empty { display: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .api { color: var(--muted); margin-top: 30px; font-size: 12.5px; }
+  .api code { font: 12px ui-monospace, Menlo, monospace; word-break: break-all; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sapiens2</h1>
+  <p class="sub">Body-part segmentation and pose on this Mac. Drop a photo with people in it; nothing leaves the machine.</p>
+  <p id="health" class="wait">Checking the server…</p>
+
+  <section id="live" aria-label="Live camera">
+    <div class="head">
+      <b>Live camera</b>
+      <span class="stats" id="liveStats"></span>
+      <button id="liveBtn" class="primary">Start camera</button>
+    </div>
+    <div class="controls">
+      <label>Show <select id="liveMode">
+        <option value="parts">Body parts</option>
+        <option value="cutout">Cut out (hide the background)</option>
+        <option value="pose">Pose</option>
+        <option value="both">Parts and pose</option>
+      </select></label>
+      <label>Camera <select id="liveCam"></select></label>
+      <label><input id="liveMirror" type="checkbox" checked> Mirror</label>
+    </div>
+    <div id="stage" class="mirror"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <div id="liveMsg"></div>
+  </section>
+
+  <div id="drop" tabindex="0" role="button" aria-label="Choose images">
+    <b>Drop photos here, click to choose, or paste an image</b>
+    <span>PNG, JPEG, WebP, TIFF</span>
+  </div>
+  <input id="pick" type="file" multiple accept="image/*" hidden>
+
+  <div class="opts">
+    <div class="seg" role="radiogroup" aria-label="What to run">
+      <input type="radio" name="mode" id="m-both" value="both" checked><label for="m-both">Both</label>
+      <input type="radio" name="mode" id="m-seg" value="seg"><label for="m-seg">Body parts</label>
+      <input type="radio" name="mode" id="m-pose" value="pose"><label for="m-pose">Pose</label>
+    </div>
+    <label><input id="cutout" type="checkbox" checked> Cut out</label>
+    <label>Keep <input id="keep" type="text" list="classes" placeholder="every part"></label>
+    <label><input id="body" type="checkbox" checked> Main joints only</label>
+    <label>Min score <input id="minScore" type="number" min="0" max="1" step="0.05" value="0.3"></label>
+  </div>
+  <datalist id="classes"></datalist>
+
+  <div id="jobs"></div>
+
+  <p class="api">From a script or another tool:
+    <code>curl --data /Users/me/Pictures/me.jpg 'http://127.0.0.1:8805/seg?cutout=1'</code>
+    · <code>curl --data /Users/me/Pictures/me.jpg 'http://127.0.0.1:8805/pose?set=body&amp;min_score=0.3'</code>
+  </p>
+</main>
+
+<script>
+// Same order as SEG_CLASSES in server.py, and the same colours as palette().
+const CLASSES = ["background", "apparel", "eyeglass", "face_neck", "hair", "left_foot",
+  "left_hand", "left_lower_arm", "left_lower_leg", "left_shoe", "left_sock",
+  "left_upper_arm", "left_upper_leg", "lower_clothing", "right_foot",
+  "right_hand", "right_lower_arm", "right_lower_leg", "right_shoe",
+  "right_sock", "right_upper_arm", "right_upper_leg", "torso",
+  "upper_clothing", "lower_lip", "upper_lip", "lower_teeth", "upper_teeth", "tongue"];
+
+function hsvToRgb(h, s, v) {
+  const i = Math.floor(h * 6), f = h * 6 - i;
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  const [r, g, b] = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6];
+  return [r, g, b].map(x => Math.round(x * 255));
+}
+const COLOURS = CLASSES.map((_, i) => i === 0 ? [0, 0, 0] : hsvToRgb((i * 0.618034) % 1, 0.75, 0.95));
+
+const $ = id => document.getElementById(id);
+const drop = $("drop"), pick = $("pick"), jobs = $("jobs"), health = $("health");
+let chain = Promise.resolve();   // one photo at a time: the server runs one anyway
+
+for (const c of CLASSES.slice(1)) {
+  const o = document.createElement("option"); o.value = c; $("classes").append(o);
+}
+
+function el(tag, props = {}, ...kids) {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids);
+  return n;
+}
+
+async function checkHealth() {
+  try {
+    const h = await (await fetch("/health")).json();
+    if (h.error) {
+      health.className = "err"; health.textContent = `Weights failed to download: ${h.error}`;
+    } else if (!h.ready) {
+      health.className = "wait"; health.textContent = "Downloading the weights… the first start takes a while.";
+      setTimeout(checkHealth, 3000);
+    } else {
+      health.className = "ok";
+      const loaded = h.loaded.length ? `loaded: ${h.loaded.join(", ")}` : "models load on the first photo";
+      health.textContent = `Ready · ${h.size} on ${h.device} · ${h.tasks.join(" and ")} · ${loaded}`;
+    }
+  } catch (e) {
+    health.className = "err"; health.textContent = "The server is not answering.";
+    setTimeout(checkHealth, 5000);
+  }
+}
+checkHealth();
+
+drop.addEventListener("click", () => pick.click());
+drop.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick.click(); } });
+pick.addEventListener("change", () => { addFiles(pick.files); pick.value = ""; });
+["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+document.addEventListener("paste", e => {
+  const files = [...e.clipboardData.items].filter(i => i.kind === "file").map(i => i.getAsFile());
+  if (files.length) addFiles(files.map((f, n) =>
+    new File([f], f.name && f.name !== "image.png" ? f.name : `pasted-${Date.now()}-${n}.png`, { type: f.type })));
+});
+
+function addFiles(list) {
+  for (const f of list) {
+    if (!f.type.startsWith("image/")) continue;
+    const job = makeJob(f);
+    chain = chain.then(() => run(job));
+  }
+}
+
+function makeJob(file) {
+  const status = el("span", { className: "status", textContent: "Queued" });
+  const copy = el("button", { textContent: "Copy JSON", disabled: true });
+  const images = el("div", { className: "images" });
+  const details = el("div", { className: "details" });
+  const msg = el("div", { className: "msg" });
+  const node = el("div", { className: "job" },
+    el("div", { className: "head" }, el("span", { className: "name", textContent: file.name }), status, copy),
+    images, details, msg);
+  jobs.prepend(node);
+  const original = URL.createObjectURL(file);
+  images.append(figure(original, "Photo"));
+  return { file, status, copy, images, details, msg, results: {} };
+}
+
+function figure(src, caption, { check = false, download = null } = {}) {
+  const cap = el("figcaption", {}, el("span", { textContent: caption }));
+  if (download) cap.append(el("a", { href: src, download, textContent: "Save" }));
+  return el("figure", { className: check ? "check" : "" }, el("img", { src, alt: caption, loading: "lazy" }), cap);
+}
+
+function options(task) {
+  const q = new URLSearchParams();
+  if (task === "seg") {
+    if ($("cutout").checked) q.set("cutout", "1");
+    const keep = $("keep").value.trim();
+    if (keep) q.set("keep", keep.replace(/\s+/g, ""));
+  } else {
+    if ($("body").checked) q.set("set", "body");
+    const m = parseFloat($("minScore").value);
+    if (!Number.isNaN(m)) q.set("min_score", String(m));
+  }
+  return q;
+}
+
+async function call(job, task) {
+  const r = await fetch(`/${task}?${options(task)}`, {
+    method: "POST", body: job.file,
+    headers: { "Content-Type": job.file.type || "application/octet-stream",
+               "X-Filename": encodeURIComponent(job.file.name) },
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`${task}: ${text.trim() || r.statusText}`);
+  return JSON.parse(text);
+}
+
+async function run(job) {
+  const mode = document.querySelector("input[name=mode]:checked").value;
+  const tasks = mode === "both" ? ["seg", "pose"] : [mode];
+  const t0 = performance.now();
+  const tick = setInterval(() => {
+    job.status.textContent = `Working… ${((performance.now() - t0) / 1000).toFixed(0)}s`;
+  }, 250);
+  const times = [];
+  try {
+    for (const task of tasks) {
+      const res = await call(job, task);
+      job.results[task] = res;
+      times.push(`${task === "seg" ? "parts" : "pose"} ${res.seconds}s`);
+      if (task === "seg") showSeg(job, res); else showPose(job, res);
+    }
+    job.status.textContent = `${times.join(" · ")}`;
+    job.copy.disabled = false;
+    job.copy.onclick = async () => {
+      const strip = o => JSON.parse(JSON.stringify(o, (k, v) =>
+        typeof v === "string" && v.startsWith("data:") ? undefined : v));
+      await navigator.clipboard.writeText(JSON.stringify(strip(job.results), null, 2));
+      job.copy.textContent = "Copied"; setTimeout(() => job.copy.textContent = "Copy JSON", 1200);
+    };
+    checkHealth();
+  } catch (e) {
+    job.status.textContent = "Failed";
+    job.status.classList.add("err");
+    job.msg.textContent = String(e.message || e);
+  } finally {
+    clearInterval(tick);
+  }
+}
+
+// ── live camera ─────────────────────────────────────────────────────────────
+// One frame in flight at a time: grab, send, draw, repeat. The server reads the
+// frame at 512x384, so a 640-wide JPEG is all it needs.
+const SKELETON = [
+  ["left_shoulder", "right_shoulder"], ["left_shoulder", "left_elbow"], ["left_elbow", "left_wrist"],
+  ["right_shoulder", "right_elbow"], ["right_elbow", "right_wrist"], ["left_shoulder", "left_hip"],
+  ["right_shoulder", "right_hip"], ["left_hip", "right_hip"], ["left_hip", "left_knee"],
+  ["left_knee", "left_ankle"], ["right_hip", "right_knee"], ["right_knee", "right_ankle"],
+  ["left_ankle", "left_heel"], ["left_ankle", "left_big_toe"], ["right_ankle", "right_heel"],
+  ["right_ankle", "right_big_toe"], ["nose", "left_eye"], ["nose", "right_eye"],
+  ["left_eye", "left_ear"], ["right_eye", "right_ear"], ["nose", "neck"],
+];
+const live = { on: false, stream: null, frames: 0, since: 0, ms: [] };
+const video = $("video"), overlay = $("overlay"), stage = $("stage");
+const grab = document.createElement("canvas");      // the frame we send
+const labelsCanvas = document.createElement("canvas"); // the class map, coloured
+
+$("liveMirror").addEventListener("change", e => stage.classList.toggle("mirror", e.target.checked));
+$("liveBtn").addEventListener("click", () => live.on ? stopLive() : startLive());
+$("liveCam").addEventListener("change", () => { if (live.on) { stopLive(); startLive(); } });
+
+async function listCameras() {
+  const sel = $("liveCam"), current = sel.value;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+  sel.replaceChildren(...cams.map((c, i) => el("option", { value: c.deviceId, textContent: c.label || `Camera ${i + 1}` })));
+  if (current) sel.value = current;
+}
+
+async function startLive() {
+  $("liveMsg").textContent = "";
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("liveMsg").textContent = "This browser gives no camera access here. Open the page at http://127.0.0.1:8805/ in Safari or Chrome.";
+    return;
+  }
+  try {
+    const id = $("liveCam").value;
+    live.stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(id ? { deviceId: { exact: id } } : {}) },
+      audio: false,
+    });
+  } catch (e) {
+    $("liveMsg").textContent = `No camera: ${e.message || e.name}. Allow camera access for this page and try again.`;
+    return;
+  }
+  video.srcObject = live.stream;
+  await video.play();
+  listCameras();
+  stage.classList.add("on");
+  live.on = true; live.frames = 0; live.since = performance.now(); live.ms = [];
+  $("liveStats").textContent = "Starting… the first frame loads the model, up to a minute";
+  $("liveBtn").textContent = "Stop";
+  $("liveBtn").classList.remove("primary");
+  loop();
+}
+
+function stopLive() {
+  live.on = false;
+  live.stream?.getTracks().forEach(t => t.stop());
+  live.stream = null;
+  stage.classList.remove("on");
+  $("liveBtn").textContent = "Start camera";
+  $("liveBtn").classList.add("primary");
+  $("liveStats").textContent = "";
+}
+
+function frameBlob() {
+  const w = 640, h = Math.round(video.videoHeight * w / video.videoWidth);
+  grab.width = w; grab.height = h;
+  grab.getContext("2d").drawImage(video, 0, 0, w, h);
+  return new Promise(res => grab.toBlob(res, "image/jpeg", 0.8));
+}
+
+async function post(path, blob) {
+  const r = await fetch(path, { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
+  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  return r;
+}
+
+async function loop() {
+  while (live.on) {
+    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 50)); continue; }
+    const mode = $("liveMode").value;
+    try {
+      const blob = await frameBlob();
+      let labels = null, pose = null, ms = 0;
+      if (mode !== "pose") {
+        const r = await post("/live/seg", blob);
+        labels = { w: +r.headers.get("X-Width"), h: +r.headers.get("X-Height"), data: new Uint8Array(await r.arrayBuffer()) };
+        ms += +r.headers.get("X-Ms");
+      }
+      if (mode === "pose" || mode === "both") {
+        const r = await post("/live/pose?set=body", blob);
+        pose = await r.json();
+        ms += pose.ms;
+      }
+      if (!live.on) break;
+      draw(mode, labels, pose);
+      live.frames++; live.ms.push(ms); if (live.ms.length > 20) live.ms.shift();
+      const secs = (performance.now() - live.since) / 1000;
+      if (secs > 1 && live.ms.length > 1) {
+        const avg = live.ms.reduce((a, b) => a + b, 0) / live.ms.length;
+        $("liveStats").textContent = `${(live.frames / secs).toFixed(1)} fps · model ${avg.toFixed(0)} ms`;
+        if (secs > 4) { live.frames = 0; live.since = performance.now(); }
+      }
+    } catch (e) {
+      $("liveMsg").textContent = String(e.message || e);
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+
+function draw(mode, labels, pose) {
+  const W = video.videoWidth, H = video.videoHeight;
+  overlay.width = W; overlay.height = H;
+  const g = overlay.getContext("2d");
+  // Under the overlay, the frame the server read, not the live video: the
+  // colours and joints then sit exactly on what they describe.
+  g.drawImage(grab, 0, 0, W, H);
+  if (labels) {
+    labelsCanvas.width = labels.w; labelsCanvas.height = labels.h;
+    const lg = labelsCanvas.getContext("2d");
+    if (mode === "cutout") {
+      // The frame we sent, with every background pixel made transparent.
+      lg.drawImage(grab, 0, 0, labels.w, labels.h);
+      const img = lg.getImageData(0, 0, labels.w, labels.h);
+      for (let i = 0; i < labels.data.length; i++) if (labels.data[i] === 0) img.data[i * 4 + 3] = 0;
+      lg.putImageData(img, 0, 0);
+      g.fillStyle = "#1b2761"; g.fillRect(0, 0, W, H);
+    } else {
+      const img = lg.createImageData(labels.w, labels.h);
+      for (let i = 0; i < labels.data.length; i++) {
+        const c = labels.data[i];
+        if (!c) continue;
+        const [r, gg, b] = COLOURS[c];
+        img.data[i * 4] = r; img.data[i * 4 + 1] = gg; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = 150;
+      }
+      lg.putImageData(img, 0, 0);
+    }
+    g.imageSmoothingEnabled = true;
+    g.drawImage(labelsCanvas, 0, 0, W, H);
+  }
+  if (pose) {
+    const sx = W / pose.width, sy = H / pose.height, r = Math.max(3, W / 200);
+    for (const p of pose.people) {
+      const k = p.keypoints, ok = n => k[n] && k[n][2] >= 0.3;
+      g.lineWidth = r * 0.8; g.strokeStyle = "rgba(255,255,255,0.85)";
+      for (const [a, b] of SKELETON) {
+        if (!ok(a) || !ok(b)) continue;
+        g.beginPath(); g.moveTo(k[a][0] * sx, k[a][1] * sy); g.lineTo(k[b][0] * sx, k[b][1] * sy); g.stroke();
+      }
+      for (const n in k) {
+        if (!ok(n)) continue;
+        g.beginPath(); g.arc(k[n][0] * sx, k[n][1] * sy, r, 0, Math.PI * 2);
+        g.fillStyle = "#f26822"; g.fill();
+      }
+    }
+  }
+}
+
+function stem(job) { return job.file.name.replace(/\.[^.]+$/, ""); }
+
+function showSeg(job, res) {
+  job.images.append(figure(res.preview, "Body parts", { download: `${stem(job)}.parts.png` }));
+  if (res.cutout_image)
+    job.images.append(figure(res.cutout_image, "Cut out", { check: true, download: `${stem(job)}.cutout.png` }));
+  const legend = el("div", { className: "legend" });
+  for (const c of res.classes) {
+    if (c.id === 0 || c.fraction < 0.0005) continue;
+    const [r, g, b] = COLOURS[c.id];
+    legend.append(el("span", {},
+      el("i", { style: `background: rgb(${r}, ${g}, ${b})` }),
+      c.name.replace(/_/g, " "),
+      el("em", { textContent: `${(c.fraction * 100).toFixed(1)}%` })));
+  }
+  if (!legend.childElementCount) legend.append(el("span", { textContent: "No body parts found." }));
+  job.details.append(legend);
+}
+
+function showPose(job, res) {
+  job.images.append(figure(res.preview, "Pose", { download: `${stem(job)}.pose.png` }));
+  const n = res.people.length;
+  const lines = res.people.map((p, i) => {
+    const k = Object.keys(p.keypoints).length;
+    const who = p.score === null ? "whole frame (no one detected)" : `detector ${(p.score * 100).toFixed(0)}%`;
+    return el("div", { className: "person" }, el("b", { textContent: `Person ${i + 1}` }), ` · ${k} joints · ${who}`);
+  });
+  job.details.append(el("div", {}, el("div", { className: "person", textContent: `${n} ${n === 1 ? "person" : "people"}` }), ...lines));
+  const sample = res.people.map(p => ({ bbox: p.bbox, keypoints: p.keypoints }));
+  // One line per box and per joint, so the list reads as a table.
+  const text = JSON.stringify(sample, null, 1)
+    .replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, nums) => `[${nums.replace(/\s+/g, " ")}]`);
+  job.details.append(el("pre", { textContent: text }));
+}
+</script>
+</body>
+</html>

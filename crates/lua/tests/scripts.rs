@@ -585,7 +585,7 @@ impl Node {
             app: apps.clone(),
             notify: notes.clone(),
             shell: Arc::new(LocalShell::default()),
-            http: Arc::new(LocalHttp),
+            http: Arc::new(LocalHttp::default()),
             ui: Arc::new(LocalUi::new(mailbox.sink())),
             keyboard: keys.clone(),
             mouse: mouse.clone(),
@@ -1037,6 +1037,73 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
         snap.tiles.is_empty() && snap.widgets.is_empty() && snap.panels.is_empty(),
         "{snap:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_tile_keeps_handlers_it_is_not_given() {
+    let mut node = Node::new();
+    node.write(
+        "lamp.lua",
+        r#"
+local function tile(status, extra)
+  local t = { status = status, switches = { {id = "on", label = "On"} }, buttons = { {id = "go"} } }
+  for k, v in pairs(extra or {}) do t[k] = v end
+  assert(bricolo.ui.set_tile(t))
+end
+tile("first", {
+  on_switch = function(id, on)
+    bricolo.log.info("switch " .. id .. " " .. tostring(on))
+    -- false takes a handler away.
+    if not on then tile("no button", { on_button = false }) end
+  end,
+  on_button = function(id) bricolo.log.info("button " .. id) end,
+})
+-- A refresh, as a timer would make it, passes no handlers.
+tile("refreshed")
+function init() bricolo.log.info("ready") end
+local ok, err = pcall(bricolo.ui.set_tile, { on_switch = 3 })
+bricolo.log.info("bad handler: " .. tostring(ok) .. " " .. tostring(err):match("on_switch must be a function or false, not a %a+"))
+"#,
+    );
+    node.start(false).await;
+    node.expect_line(
+        "lamp",
+        "bad handler: false on_switch must be a function or false, not a integer",
+    )
+    .await;
+    node.expect_line("lamp", "ready").await;
+    let ui = node.providers.ui.clone();
+    assert_eq!(ui.snapshot().tiles["lamp.lua"].status_text, "refreshed");
+    ui.act(UiAction::Switch {
+        owner: "lamp.lua".into(),
+        id: "on".into(),
+        on: true,
+    })
+    .unwrap();
+    node.expect_line("lamp", "switch on true").await;
+    ui.act(UiAction::Button {
+        owner: "lamp.lua".into(),
+        id: "go".into(),
+    })
+    .unwrap();
+    node.expect_line("lamp", "button go").await;
+    ui.act(UiAction::Switch {
+        owner: "lamp.lua".into(),
+        id: "on".into(),
+        on: false,
+    })
+    .unwrap();
+    node.expect_line("lamp", "switch on false").await;
+    ui.act(UiAction::Button {
+        owner: "lamp.lua".into(),
+        id: "go".into(),
+    })
+    .unwrap();
+    node.expect_line(
+        "lamp",
+        "button go used, but the tile has no on_button: pass one to bricolo.ui.set_tile",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

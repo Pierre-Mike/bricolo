@@ -942,8 +942,39 @@ pub fn ui_choices_key(id: &str) -> String {
 /// label=}}, on_switch=fn(id, on), on_button=fn(id)}`.
 struct TileArg {
     tile: Tile,
-    on_switch: Option<Function>,
-    on_button: Option<Function>,
+    on_switch: Handler,
+    on_button: Handler,
+}
+
+/// What a `set_tile` call does with one of the tile's handlers. A script
+/// that refreshes its status from a timer passes no handlers, and keeps the
+/// ones it gave before; `false` removes one, as `clear_tile` removes both.
+enum Handler {
+    Keep,
+    Clear,
+    Set(Function),
+}
+
+impl Handler {
+    fn get(t: &Table, key: &str) -> mlua::Result<Self> {
+        match t.get::<Value>(key)? {
+            Value::Nil => Ok(Self::Keep),
+            Value::Boolean(false) => Ok(Self::Clear),
+            Value::Function(f) => Ok(Self::Set(f)),
+            other => Err(mlua::Error::runtime(format!(
+                "bricolo.ui.set_tile: {key} must be a function or false, not a {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn apply(self, cbs: &Table, key: &str) -> mlua::Result<()> {
+        match self {
+            Self::Keep => Ok(()),
+            Self::Clear => cbs.set(key, Nil),
+            Self::Set(f) => cbs.set(key, f),
+        }
+    }
 }
 
 impl FromLua for TileArg {
@@ -981,8 +1012,8 @@ impl FromLua for TileArg {
                 switches,
                 buttons,
             },
-            on_switch: t.get("on_switch")?,
-            on_button: t.get("on_button")?,
+            on_switch: Handler::get(&t, "on_switch")?,
+            on_button: Handler::get(&t, "on_button")?,
         })
     }
 }
@@ -1096,8 +1127,8 @@ fn ui(lua: &Lua, t: &Table, ctx: &Arc<Ctx>) -> mlua::Result<()> {
         let result = c.providers.ui.set_tile(&c.caller, arg.tile);
         if result.is_ok() {
             let cbs = callbacks(lua)?;
-            cbs.set(UI_SWITCH, arg.on_switch)?;
-            cbs.set(UI_BUTTON, arg.on_button)?;
+            arg.on_switch.apply(&cbs, UI_SWITCH)?;
+            arg.on_button.apply(&cbs, UI_BUTTON)?;
         }
         answer(lua, result.map(|()| true))
     })?;

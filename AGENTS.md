@@ -24,6 +24,7 @@ Run everything through `just`. The justfile puts rustup's cargo first on `PATH`,
 | `just ui` | Build `bricolo-ui` (the hub) and `bricolo` in release mode, side by side in `target/release/` |
 | `just hub-dev` | Serve the hub front end on http://localhost:8770/dev/hub.html with fixtures and a fake Tauri instead of bricolo-ui and a node, for design work in a browser ([crates/ui/dev/README.md](crates/ui/dev/README.md)) |
 | `just hub-shots` | Render `docs/screenshots/hub-*.png` from the dev harness with headless Chrome; the panels' shots come from `scripts/ui-smoke.sh --save` |
+| `just site` | Copy `site/` and `docs/screenshots/*.png` into `target/site` and serve it on http://localhost:8080, to preview the GitHub Pages site |
 | `just bundle-macos` | Build `target/bundle/bricolo.app` (`bricolo-ui`, with `bricolo` in the helper `Contents/Helpers/bricolo.app`), signed with the local "bricolo dev" identity from `scripts/macos-dev-identity.sh`, else ad-hoc ([docs/install.md](docs/install.md)) |
 | `just install-macos` | `just bundle-macos`, copy the app to `~/Applications`, and run `bricolo service install --app` on it: the node runs now and at each login |
 | `just bundle-linux` | Build `dist/bricolo-<version>-linux-<arch>.tar.gz` (`bricolo`, `install.sh`); on macOS inside the linux-test image |
@@ -44,7 +45,7 @@ MCP: `bricolo run` hosts the MCP gateway (`[mcp]` in node.toml): one front door 
 
 Computer use: `accessibility` (UI trees and actions: AXUIElement, UI Automation, AT-SPI), `process`, `device`, `scripting` and `virtual-screen`, plus images and files on `clipboard`. The engines live in portable files in `crates/providers/src` behind a backend trait each (`AxBackend`, `ProcessBackend`, `ScreenBackend`, `Runner`), tested with fakes; the gateway marks `process.stop`/`kill`, `device.lock`/`sleep`/`set-wifi`, `scripting.run-*` and `virtual-screen.launch`/`destroy` destructive. See [docs/computer-use.md](docs/computer-use.md).
 
-Sidecars: `bricolo sidecar add <name> --command ... --port N [-- args]`, `list`, `remove`, `reload`, `restart` and `logs` edit `[sidecars.<name>]` in `node.toml` with `toml_edit` (comments stay) and tell a running node through the control socket's `reload-sidecars`, which starts, stops or restarts only what changed.
+Sidecars: `bricolo sidecar add <name> --command ... --port N [-- args]`, `list`, `remove`, `reload`, `restart` and `logs` edit `[sidecars.<name>]` in `node.toml` with `toml_edit` (comments stay) and tell a running node through the control socket's `reload-sidecars`, which starts, stops or restarts only what changed. `bricolo sidecar stop` and `start` turn one off and on in `state.toml` (control `disable`/`enable` with `"sidecar"`); turning a plugin off never stops a sidecar, since peers may call it. A sidecar with `idle_secs` starts `asleep`, wakes on the first call through `http`, `speech` or `tts` (`Sidecars::using`), and sleeps again after `idle_secs` unused; `bricolo sidecar wake` and `sleep` (control `wake-sidecar`, `sleep-sidecar`) wake one or put any sidecar to sleep by hand.
 
 Skill: `bricolo skill install [--agent claude|codex|gemini|opencode|cursor|agents|all] [--dir D] [--link [--source S]] [--dry-run]`, `bricolo skill path` and `bricolo skill snippet`. `build.rs` embeds `skills/create-bricolo-app` (without `evals/`), so an installed `bricolo` writes it without the repository.
 
@@ -79,7 +80,7 @@ Tools: `just`, `cargo-nextest`, `cargo-deny` and `lefthook`. Run `lefthook insta
 | `templates/sidecars/<lang>` | One `bricolo new-sidecar` template per language: `python`, `node`, `rust`. Placeholders `__NAME__`, `__PORT__`, `__DIR__`, `__PYTHON__`, `__NODE__` |
 | `examples/apps` | Finished apps to read and install. `dictation/dictation.lua` records on a chord, transcribes and pastes; `live-check/live_check.lua` checks the standard library's real backends on a machine (see Conventions); `crates/lua/tests/scripts.rs` runs both against fakes |
 | `skills/create-bricolo-app` | The agent skill (open Agent Skills format) that builds apps from scripts, plugins and sidecars; `references/capabilities.md` is generated; `crates/node/tests/skill.rs` checks the format, the links and that no agent's tool names appear |
-| `site/` | The project's GitHub Pages site: static HTML, CSS and JavaScript. `.github/workflows/pages.yml` deploys it with `docs/screenshots/`; `just site` previews it |
+| `site/` | The project's GitHub Pages site: static HTML, CSS and JavaScript. `site/demo/` runs four sidecar jobs (speech, pose, segmentation, OCR) in the browser with transformers.js, MediaPipe and Tesseract from CDNs. `.github/workflows/pages.yml` deploys it with `docs/screenshots/`; `just site` previews it |
 | `scripts/smoke-templates.sh`, `scripts/eval-create-app.sh` | The template smoke test and the skill's end-to-end eval |
 | `scripts/bundle-macos.sh`, `scripts/install-macos.sh`, `scripts/macos-dev-identity.sh`, `scripts/bundle-linux.sh` | Packaging: the signed app, installing it for this user, the local signing identity, the Linux tarball. `.github/workflows/release.yml` runs them on a `v*` tag |
 
