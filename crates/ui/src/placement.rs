@@ -12,8 +12,9 @@ pub fn size(kind: &str) -> (f64, f64) {
         "caption" => (760.0, 120.0),
         "toast" => (420.0, 72.0),
         "choice-list" => (440.0, 360.0),
-        // A bar along the bottom: about four lines of text.
-        "review" => (760.0, 200.0),
+        // A bar along the bottom: about four lines of text, and a row of
+        // buttons when the review has choices.
+        "review" => (760.0, 232.0),
         _ => (600.0, 340.0),
     }
 }
@@ -110,7 +111,7 @@ mod tests {
     #[test]
     fn a_toast_sits_above_the_caption_place() {
         let f = frame("toast", rect(0.0, 0.0, 1512.0, 945.0));
-        assert_eq!(f.y, 48.0 + 200.0 + 16.0);
+        assert_eq!(f.y, 48.0 + 232.0 + 16.0);
         assert_eq!(f.x, 546.0);
     }
 

@@ -19,7 +19,7 @@ wasm = "target/wasm32-wasip2/release/voice_agent.wasm"
 # local day and time for the daily review; open shows a review.
 [shell]
 allow = ["/bin/sh", "/bin/test", "/usr/sbin/lsof", "/bin/kill", "/bin/date", "/usr/bin/open"]
-env = ["USER", "PYTHONUNBUFFERED"]
+env = ["PYTHONUNBUFFERED"]
 
 # The daemon and pocket-tts, for its list of voices.
 [http]
@@ -32,7 +32,6 @@ allow = ["127.0.0.1:8792", "127.0.0.1:8791"]
 chord = "ctrl+alt+cmd+v"
 project = "/Users/me/Github/pipecat-voice-agent"
 uv = "/Users/me/.local/bin/uv"
-user = "me"
 base_url = "http://127.0.0.1:8792"
 pocket_tts_url = "http://127.0.0.1:8791"
 daemon_log = "/tmp/hs-voice-agent-daemon.log"
@@ -60,6 +59,3 @@ help = "How long a starting daemon may take before it counts as failed."
 
 [settings_ui.relaunches]
 label = "Daemon relaunches"
-
-[settings_ui.user]
-advanced = true

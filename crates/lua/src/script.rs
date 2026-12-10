@@ -20,7 +20,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::clock::{Clock, budgeted};
 use crate::sandbox::{self, CALLBACKS};
-use crate::stdlib::{self, UI_BUTTON, UI_SWITCH, ui_choices_key, ui_panel_key};
+use crate::stdlib::{
+    self, UI_BUTTON, UI_REVIEW_CHOICE, UI_REVIEW_PANEL, UI_SWITCH, ui_choices_key, ui_panel_key,
+};
 use crate::tier::Limits;
 
 /// How long `dispose` may run on stop or reload.
@@ -201,7 +203,9 @@ impl Live {
 
 /// `on_switch(id, on)`, `on_button(id)`, `on_choice(index, label)` with a
 /// 1-based index (nil, nil when dismissed), `on_review(accepted, text)`. A
-/// panel's callbacks go once it is answered.
+/// panel's callbacks go once it is answered. A button under a review's text
+/// arrives as a cancelled review, then a choice for the same panel, which
+/// calls the review's `on_choice`.
 fn ui_callback(
     lua: &Lua,
     callbacks: &Table,
@@ -246,7 +250,14 @@ fn ui_callback(
                 _ => Nil,
             };
             let index = index.map_or(Nil, |i| Value::Integer(i64::from(i) + 1));
-            (once(panel)?, (index, label).into_lua_multi(lua)?)
+            let mut func = once(panel)?;
+            let review: Option<String> = callbacks.get(UI_REVIEW_PANEL)?;
+            if func.is_none() && review.as_deref() == Some(panel.as_str()) {
+                func = callbacks.get(UI_REVIEW_CHOICE)?;
+                callbacks.set(UI_REVIEW_CHOICE, Nil)?;
+                callbacks.set(UI_REVIEW_PANEL, Nil)?;
+            }
+            (func, (index, label).into_lua_multi(lua)?)
         }
         UiEvent::Review {
             panel,

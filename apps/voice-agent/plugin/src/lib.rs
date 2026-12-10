@@ -180,7 +180,8 @@ async fn launch(force: bool) {
     if force && let Some(port) = s.port() {
         stop_listeners(port).await;
     }
-    let env = [("USER", s.user.as_str()), ("PYTHONUNBUFFERED", "1")];
+    // The node passes HOME, USER and LOGNAME itself.
+    let env = [("PYTHONUNBUFFERED", "1")];
     run("/bin/sh", &["-c", &domain::daemon_command(&s)], &env).await;
     AGENT.lock().unwrap().launched_at = Some(now_s());
     info(&format!(

@@ -964,7 +964,16 @@ local list = assert(bricolo.ui.show_panel{
 })
 local review = assert(bricolo.ui.show_panel{
   kind = "review", text = "draft",
-  on_review = function(ok, text) bricolo.log.info("review " .. tostring(ok) .. " " .. text) end,
+  on_review = function(ok, text)
+    bricolo.log.info("review " .. tostring(ok) .. " " .. text)
+    if not ok then return end
+    assert(bricolo.ui.show_panel{
+      kind = "review", text = "draft", choices = {"Shorten", "Formal"},
+      on_review = function(ok, text) bricolo.log.info("review " .. tostring(ok) .. " " .. text) end,
+      on_choice = function(i, label) bricolo.log.info("action " .. tostring(i) .. " " .. label) end,
+    })
+    bricolo.log.info("second review")
+  end,
 })
 local ok, err = bricolo.ui.show_panel{kind = "choice_list", choices = {}}
 bricolo.log.info("empty list: " .. tostring(ok) .. " " .. err)
@@ -1027,9 +1036,29 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
         panel: id(PanelKind::Review),
         accepted: true,
         text: "final".into(),
+        choice: None,
     })
     .unwrap();
     node.expect_line("dict", "review true final").await;
+    // A button under a review's text: the text, then the choice.
+    node.expect_line("dict", "second review").await;
+    let second = ui
+        .snapshot()
+        .panels
+        .iter()
+        .find(|p| p.panel.kind == PanelKind::Review)
+        .unwrap()
+        .id
+        .clone();
+    ui.act(UiAction::Review {
+        panel: second,
+        accepted: false,
+        text: "kept".into(),
+        choice: Some(1),
+    })
+    .unwrap();
+    node.expect_line("dict", "review false kept").await;
+    node.expect_line("dict", "action 2 Formal").await;
     // Stopping the script takes its tile, widget and caption away.
     node.scripts.as_ref().unwrap().shutdown().await;
     let snap = ui.snapshot();

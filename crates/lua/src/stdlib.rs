@@ -929,6 +929,10 @@ fn http(lua: &Lua, t: &Table, ctx: &Arc<Ctx>) -> mlua::Result<()> {
 /// keeps its entries so the callback gets the picked label.
 pub const UI_SWITCH: &str = "ui:switch";
 pub const UI_BUTTON: &str = "ui:button";
+/// The `on_choice` of the review on screen, and that review's panel id. A
+/// script shows one review at a time, so one of each is enough.
+pub const UI_REVIEW_CHOICE: &str = "ui:review-choice";
+pub const UI_REVIEW_PANEL: &str = "ui:review-panel";
 
 pub fn ui_panel_key(id: &str) -> String {
     format!("ui:panel:{id}")
@@ -1067,10 +1071,14 @@ fn percent(n: f64) -> u8 {
 }
 
 /// `show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=fn(i,
-/// label), on_review=fn(accepted, text)}`.
+/// label), on_review=fn(accepted, text)}`. A review with `choices` draws
+/// them as buttons under the text, and takes both callbacks: a button calls
+/// `on_review(false, text)`, then `on_choice(i, label)`.
 struct PanelArg {
     panel: Panel,
     callback: Option<Function>,
+    /// A review's `on_choice`.
+    review_choice: Option<Function>,
 }
 
 impl FromLua for PanelArg {
@@ -1097,6 +1105,10 @@ impl FromLua for PanelArg {
             PanelKind::Review => t.get("on_review")?,
             _ => None,
         };
+        let review_choice = match kind {
+            PanelKind::Review => t.get("on_choice")?,
+            _ => None,
+        };
         Ok(PanelArg {
             panel: Panel {
                 kind,
@@ -1106,15 +1118,21 @@ impl FromLua for PanelArg {
                 timeout_ms: t.get("timeout_ms")?,
             },
             callback,
+            review_choice,
         })
     }
 }
 
 fn show(lua: &Lua, c: &Ctx, arg: PanelArg) -> mlua::Result<MultiValue> {
     let choices = arg.panel.choices.clone();
+    let review = arg.panel.kind == PanelKind::Review;
     let result = c.providers.ui.show_panel(&c.caller, arg.panel);
     if let Ok(id) = &result {
         let cbs = callbacks(lua)?;
+        if review {
+            cbs.set(UI_REVIEW_PANEL, id.as_str())?;
+            cbs.set(UI_REVIEW_CHOICE, arg.review_choice)?;
+        }
         cbs.set(ui_panel_key(id), arg.callback)?;
         cbs.set(ui_choices_key(id), choices)?;
     }
@@ -1174,6 +1192,7 @@ fn ui(lua: &Lua, t: &Table, ctx: &Arc<Ctx>) -> mlua::Result<()> {
                 PanelArg {
                     panel,
                     callback: None,
+                    review_choice: None,
                 },
             )
         })?;

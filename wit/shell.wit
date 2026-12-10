@@ -1,7 +1,8 @@
 /// Runs programs listed under `[shell] allow` in plugin.toml. No shell is
 /// involved: `program` is an exact absolute path from that list, started
-/// with `args`. The program gets HOME, a fixed PATH, and `env`, whose names
-/// must be listed under `[shell] env`. Anything else answers `denied`.
+/// with `args`. The program gets HOME, USER and LOGNAME, a fixed PATH, and
+/// `env`, whose names must be listed under `[shell] env`. Anything else
+/// answers `denied`.
 /// A program that runs past 60 seconds is killed and the call answers
 /// `timeout`.
 interface shell {

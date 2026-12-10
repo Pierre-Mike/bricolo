@@ -8,13 +8,15 @@ imports = ["log", "timer", "ui", "shell", "http"]
 wasm = "target/wasm32-wasip2/release/claude_usage.wasm"
 
 # `security` reads Claude Code's sign-in from the login Keychain (item
-# "Claude Code-credentials"). macOS asks once; answer Always Allow.
+# "Claude Code-credentials"), and writes it back after refreshing an
+# expired token. macOS asks once; answer Always Allow.
 [shell]
 allow = ["/usr/bin/security"]
 
-# The usage endpoint Claude Code's /usage reads.
+# The usage endpoint Claude Code's /usage reads, and the token endpoint
+# Claude Code refreshes its sign-in at.
 [http]
-allow = ["api.anthropic.com:443"]
+allow = ["api.anthropic.com:443", "platform.claude.com:443"]
 
 # Defaults passed to init as JSON. Override them in node.toml under
 # [plugins.claude-usage].

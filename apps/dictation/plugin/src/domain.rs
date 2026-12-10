@@ -119,7 +119,18 @@ pub fn tile_status(s: &Settings) -> String {
 /// The text a review panel hands back to paste: none when it was cancelled
 /// or left blank.
 pub fn accepted(accepted: bool, text: &str) -> Option<&str> {
-    (accepted && text.bytes().any(|b| !is_space(b))).then_some(text)
+    (accepted && !blank(text)).then_some(text)
+}
+
+/// The text a review panel was left with when a rewrite button closed it:
+/// what the rewrite works on. None when it was accepted or left blank, and
+/// then the take as it was shown stands.
+pub fn left(accepted: bool, text: &str) -> Option<&str> {
+    (!accepted && !blank(text)).then_some(text)
+}
+
+fn blank(text: &str) -> bool {
+    text.bytes().all(is_space)
 }
 
 /// The title of what `media-control get` reports as playing, "nil" when it
@@ -211,6 +222,9 @@ pub enum Action {
     ShowRewriteChoices,
     /// Rewrites the last take with the picked preset. Answers `Rewritten`.
     Rewrite,
+    /// Shows the take that a failed rewrite was given for review again, so
+    /// the failure does not cost the user their words.
+    ShowTakeAgain,
     /// Starts the timer that answers `Settled`.
     Settle,
 }
@@ -335,7 +349,11 @@ impl Dictation {
                 vec![Action::Caption(format!("{label}…")), Action::Rewrite]
             }
             (Input::RewritePicked(_), _) => vec![Action::Toast("Dictation is busy".into())],
-            (Input::Rewritten(Err(e)), State::Rewriting) => self.fail("rewrite failed", &e),
+            (Input::Rewritten(Err(e)), State::Rewriting) => {
+                let mut out = self.fail("rewrite failed", &e);
+                out.push(Action::ShowTakeAgain);
+                out
+            }
             (Input::Rewritten(Ok(text)), State::Rewriting) => {
                 let mut out = vec![Action::HideCaption];
                 out.extend(self.settle());
@@ -627,6 +645,28 @@ every fact. No heading.",
             1.0,
             "Shorten the text to about half its length. Keep the key points and the tone.",
         ),
+        builtin(
+            "casual",
+            "Casual",
+            2.0,
+            "Rewrite the text in a relaxed, friendly tone, as in a message to a colleague you \
+know well. Keep it short and keep every fact.",
+        ),
+        builtin(
+            "email",
+            "Email",
+            3.0,
+            "Turn the text into an email body: a greeting, short paragraphs and a sign-off \
+line, with no subject line and no name after the sign-off. Keep every fact and add none.",
+        ),
+        builtin(
+            "prompt",
+            "Prompt",
+            3.0,
+            "Turn the text into a clear instruction for an AI assistant: state the goal first, \
+then the constraints and details, in the order they are needed. Keep every requirement and \
+add none.",
+        ),
     ]
 }
 
@@ -909,6 +949,25 @@ mod tests {
         assert_eq!(accepted(true, " hi "), Some(" hi "));
         assert_eq!(accepted(true, " \n"), None);
         assert_eq!(accepted(false, "hi"), None);
+        assert_eq!(left(false, "my edit"), Some("my edit"));
+        assert_eq!(left(false, "  "), None);
+        assert_eq!(left(true, "sent"), None);
+    }
+
+    #[test]
+    fn a_failed_rewrite_shows_the_take_again() {
+        let mut m = machine();
+        m.handle(Input::RewritePicked("Formal".into()));
+        assert_eq!(
+            m.handle(Input::Rewritten(Err("no JSON from claude".into()))),
+            [
+                Action::Warn("rewrite failed: no JSON from claude".into()),
+                Action::HideCaption,
+                Action::Toast("rewrite failed: no JSON from claude".into()),
+                Action::Settle,
+                Action::ShowTakeAgain,
+            ]
+        );
     }
 
     #[test]
@@ -1150,13 +1209,14 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "cleanup", "simplify", "improve", "formal", "bullets", "pirate"
+                "cleanup", "simplify", "improve", "formal", "bullets", "casual", "email", "prompt",
+                "pirate"
             ]
         );
         assert_eq!(cfg.presets[3].label, "Work");
         assert_eq!(cfg.presets[3].max_growth, 3.0);
-        assert_eq!(cfg.presets[5].label, "pirate");
-        assert_eq!(cfg.presets[5].max_growth, 2.0);
+        assert_eq!(cfg.presets[8].label, "pirate");
+        assert_eq!(cfg.presets[8].max_growth, 2.0);
         assert_eq!(cfg.model, "claude-sonnet-5-5");
         assert_eq!(cfg.claude, "/bin/claude");
         assert_eq!(
@@ -1175,10 +1235,10 @@ mod tests {
     #[test]
     fn reads_a_bare_list_and_bad_files() {
         let cfg = config(Some(&json!([{"id": "cleanup", "enabled": false}])), "c");
-        assert_eq!(cfg.presets.len(), 5);
+        assert_eq!(cfg.presets.len(), 8);
         assert_eq!(config(None, "c").presets, builtins());
         let cfg = config(Some(&json!("hi")), "c");
-        assert_eq!(cfg.presets.len(), 6);
+        assert_eq!(cfg.presets.len(), 9);
         assert_eq!(cfg.warnings.len(), 1);
     }
 

@@ -1,0 +1,26 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "hub-dev-8771",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "crates/ui/dev/serve.py",
+        "8771"
+      ],
+      "port": 8771
+    },
+    {
+      "name": "site",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8080",
+        "--directory",
+        "site"
+      ],
+      "port": 8080
+    }
+  ]
+}

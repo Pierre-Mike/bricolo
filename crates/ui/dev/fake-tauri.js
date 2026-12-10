@@ -566,7 +566,8 @@
           if (a.kind === "choice" && p.owner === "voice-agent" && a.index != null) {
             apps.voice.voice = p.choices[a.index].replace(/^✓ /, "").replace("Automatic (by language)", "");
           }
-          log(p.owner, "debug", a.kind === "choice" ? `choice ${a.index}` : `review ${a.accepted ? "accepted" : "cancelled"}`);
+          const review = a.choice != null ? `review button ${p.choices[a.choice]}` : `review ${a.accepted ? "accepted" : "cancelled"}`;
+          log(p.owner, "debug", a.kind === "choice" ? `choice ${a.index}` : review);
         } else {
           return { error: `bad request: unknown variant \`${a.kind}\`` };
         }
@@ -762,7 +763,7 @@
 
   // Panel windows have the size bricolo-ui gives them (crates/ui/src/placement.rs).
   if (isPanelPage) {
-    const SIZES = { caption: [760, 120], toast: [420, 72], "choice-list": [440, 360], review: [760, 200] };
+    const SIZES = { caption: [760, 120], toast: [420, 72], "choice-list": [440, 360], review: [760, 232] };
     const [w, h] = SIZES[panelKind] ?? [600, 340];
     document.documentElement.style.setProperty("--dev-w", `${w}px`);
     document.documentElement.style.setProperty("--dev-h", `${h}px`);

@@ -73,6 +73,11 @@ function select(i) {
 function review(panel) {
   const text = h("textarea", { spellcheck: true }, panel.text);
   const done = (accepted) => answer({ kind: "review", panel: panel.id, accepted, text: text.value });
+  // A button under the text hands the text, as it is now, to the owner.
+  const choose = (choice) => answer({ kind: "review", panel: panel.id, accepted: false, text: text.value, choice });
+  const actions = panel.choices.length
+    ? h("div", { class: "actions" }, panel.choices.map((label, i) => h("button", { onclick: () => choose(i) }, label)))
+    : null;
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -89,6 +94,7 @@ function review(panel) {
   return titled(
     panel,
     text,
+    actions,
     h(
       "div",
       { class: "foot" },

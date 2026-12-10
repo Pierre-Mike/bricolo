@@ -524,7 +524,7 @@ imports = ["log", "shell", "http"]
 
 [shell]
 allow = ["/usr/bin/say"]    # exact absolute paths, no `..`
-env = ["VOICE"]             # variables the plugin may set; not HOME or PATH
+env = ["VOICE"]             # variables the plugin may set; not HOME, USER, LOGNAME or PATH
 
 [http]
 allow = ["api.example.com:443", "127.0.0.1:8765"]   # lowercase host:port
@@ -532,7 +532,7 @@ allow = ["api.example.com:443", "127.0.0.1:8765"]   # lowercase host:port
 
 - A plugin that imports `shell` or `http` must have the matching section with a non-empty `allow`, and a section needs the import.
 - Each entry is a grant you approve at install. `bricolo install` shows them, and `permissions.toml` records them, as `shell:/usr/bin/say`, `shell:env:VOICE` and `http:api.example.com:443`. An update that adds an entry stays off until you approve it.
-- `shell.run` starts the program directly, with no shell, in `/`. The child gets `HOME`, a fixed `PATH` and the listed variables the plugin passes, nothing else. A program that runs past 60 seconds is killed and the call answers `timeout`. Each output stream keeps its first MiB.
+- `shell.run` starts the program directly, with no shell, in `/`. The child gets `HOME`, `USER` and `LOGNAME`, a fixed `PATH` and the listed variables the plugin passes, nothing else. `USER` is there because programs that keep a sign-in in the macOS Keychain, like `claude`, look it up by user name. A program that runs past 60 seconds is killed and the call answers `timeout`. Each output stream keeps its first MiB.
 - `http.send` checks the URL's `host:port` against the list, with 80 or 443 filled in. `localhost` and `127.0.0.1` are different entries. Redirects are not followed, so a server cannot send the plugin to a host off its list; the plugin gets the 3xx. The body limit is 8 MiB, the default timeout 30 s and the maximum 300 s. HTTPS uses rustls with ring and the OS certificate store (`rustls-platform-verifier`), so there is no OpenSSL and `just check-linux` still needs only zig.
 
 #### Sidecars
@@ -720,6 +720,7 @@ The `ui` capability:
 - Limits keep one plugin from flooding the hub: 200 bytes for titles, labels and choices, 64 KiB of panel text, 16 switches and 16 buttons with unique ids, 50 choices.
 - `ui` is not routable and is not in the mesh's table. `Providers::release` drops the owner's tile, widget and panels when a plugin or script stops.
 - Scripts get `bricolo.ui` with callbacks rather than events: `on_switch` and `on_button` per tile, `on_choice` and `on_review` per panel, kept in the script's callback registry. `on_choice` gets a 1-based index and the label.
+- A review panel's `choices` are buttons under its text. The `review` event has no field for the button, and adding one would change the type of `on-event` and force a rebuild of every plugin, so a press arrives as two events: a cancelled `review` with the text as it was left, then a `choice` with the same panel id. dictation uses them for its rewrites.
 
 Turning plugins and scripts off:
 

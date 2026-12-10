@@ -29,7 +29,6 @@
         ["chord", "ctrl+alt+cmd+v"],
         ["project", "/Users/me/Github/pipecat-voice-agent"],
         ["uv", "/Users/me/.local/bin/uv"],
-        ["user", "me"],
         ["base_url", "http://127.0.0.1:8792"],
         ["pocket_tts_url", "http://127.0.0.1:8791"],
         ["daemon_log", "/tmp/hs-voice-agent-daemon.log"],
@@ -45,7 +44,6 @@
         speed_turns: { label: "Turns in the speed widget" },
         startup_grace_s: { label: "Daemon start grace (s)", help: "How long a starting daemon may take before it counts as failed." },
         relaunches: { label: "Daemon relaunches" },
-        user: { advanced: true },
       },
       // Set in node.toml under [plugins.voice-agent].
       overrides: { retro_at: "19:00" },
@@ -341,7 +339,7 @@
       owner: "dictation",
       title: "Review before pasting",
       text: "So the plan for tomorrow is to move the standup to ten, then review the hub mockups with the team before lunch.",
-      choices: [],
+      choices: ["Clean up", "Simplify", "Improve", "Formal", "Bullets", "Shorten", "Casual", "Email", "Prompt"],
       timeout_ms: null,
     },
   };

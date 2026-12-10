@@ -150,7 +150,7 @@ Plugins and scripts show four kinds of floating panel:
 | caption | bottom center of the main screen | nothing; clicks go through to the app below |
 | toast | just above the caption's and the review's place; hides after 4 s unless the panel sets `timeout-ms` | nothing; clicks go through |
 | choice list | upper third of the main screen | pick with ↑ ↓ and ↩, a digit 1 to 9, or the mouse; esc dismisses |
-| review | a bar at the bottom center of the main screen, in the caption's place | read and edit the text; ↩ or Send sends it (accepts), ⇧↩ adds a line, esc cancels |
+| review | a bar at the bottom center of the main screen, in the caption's place | read and edit the text; ↩ or Send sends it (accepts), ⇧↩ adds a line, esc cancels. A review with `choices` shows one button per choice under the text; pressing one closes the panel and hands the owner the text as it stands, then the choice |
 
 The main screen is the one you work on. On macOS that is the screen with the focused window, whichever app owns it, or the screen with the pointer when no window has focus. On Linux it is the screen with the pointer. Each panel moves there every time it shows.
 
@@ -204,6 +204,8 @@ match event {
 }
 ```
 
+A review panel's `choices` are buttons under its text, for things to do with the text other than send it. dictation lists its rewrites there (Clean up, Shorten, Formal and the rest). A press arrives as two events: `Review` with `accepted` false and the text as the user left it, then `Choice` with the same panel id and the button's index. A cancelled review sends only the first, so keep the text from it and act when the choice comes.
+
 Scripts use `bricolo.ui` with callbacks instead of events; see [scripts.md](scripts.md#the-bricolo-library).
 
 The tile holds the controls; the hub draws its status text on the owner's card and in the Now tab, and its switches and buttons in the Controls tab. The widget is a separate call, for values worth seeing at a glance, on Home and in the Now tab; a plugin whose tile shows its state needs no widget. A widget can also carry gauges, drawn above its rows: `set-gauge-widget` takes them in plugins, and `gauges` in `bricolo.ui.set_widget` in scripts. A gauge is a label and a value above a bar, and a note under it. The bar is split into `marks` equal segments (claude-usage uses the 5 hours of a session and the 7 days of a week), filled to `fill` percent, with a line at `now` percent, such as the time gone in a window. When the fill runs past the line, the hub draws it amber (`crates/ui/ui/js/widget.js`). Options the user sets once belong in `[settings]` ([above](#settings)).
@@ -224,7 +226,7 @@ The node keeps tiles, widgets and panels even while no hub is connected; a hub t
 | `{"cmd":"sleep-sidecar","sidecar":"<name>"}` | `{"sleeping": "<name>"}`; stops the process now, in state `asleep`, until a call through the node or `wake-sidecar`. An error for a sidecar that is off |
 | `{"cmd":"wake-sidecar","sidecar":"<name>"}` | `{"waking": "<name>"}`; starts a sleeping sidecar and restarts its idle time |
 | `{"cmd":"set-hotkey","plugin":"<name>","id":"<id>","chord":"cmd+shift+d"}`, or `"script"` | `{"hotkey": id, "owner": .., "chord": ..}`; binds the chord in place of the one the app asked for and records it in `hotkeys.toml`. `"chord": null` puts back the app's own |
-| `{"cmd":"ui-action","action":{"kind":"switch","owner":"<owner>","id":"<id>","on":true}}` | `{"ok": true}`; also `button` (`owner`, `id`), `choice` (`panel`, `index` or `null`) and `review` (`panel`, `accepted`, `text`) |
+| `{"cmd":"ui-action","action":{"kind":"switch","owner":"<owner>","id":"<id>","on":true}}` | `{"ok": true}`; also `button` (`owner`, `id`), `choice` (`panel`, `index` or `null`) and `review` (`panel`, `accepted`, `text`, and `choice` for a button under the text) |
 | `{"cmd":"sensor","plugin":"<plugin>","sensor":"mic","active":true}` | marks a sensor in use by hand, to test the recording dot; `sensor` is `mic`, `camera` or `screen` |
 | `{"cmd":"library"}` | `{"os", "holder", "grants": [{name, label, state}], "capabilities": [{name, summary, needs, note, plugins}], "scripts": [...]}`; `state` is `granted`, `missing`, `not-asked`, `restart` (macOS holds it, but the node sees it only after `restart-node`) or `n/a` off macOS |
 | `{"cmd":"permissions","request":true,"grant":"camera"}` | asks macOS for one grant, then answers like `permissions`. Without `grant`, `request` asks for Accessibility and Input Monitoring, as `bricolo permissions --request` does |

@@ -747,6 +747,7 @@ async fn ui_tiles_panels_and_events_reach_the_plugin() {
         panel: id.clone(),
         accepted: true,
         text: "edited".into(),
+        choice: None,
     })
     .unwrap();
     until("the review event", async || {

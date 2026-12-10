@@ -59,7 +59,7 @@ Generated from `wit/*.wit` and the `bricolo` table in docs/scripts.md by `just s
 | [`scripting`](#scripting) | Runs AppleScript, JavaScript for Automation and Shortcuts on macOS, and PowerShell on Windows (and wherever `pwsh` is installed). Always runs on this node. A script can do anything the user can, so it is as trusted as `shell`. On macOS each app a script drives asks the user once for Automation access. A script that runs longer than a minute is stopped and answers `timeout`. |
 | [`secrets`](#secrets) | Small secrets such as API keys, kept in the macOS Keychain, a Linux Secret Service or the Windows Credential Manager. Each plugin sees only its own. A name is 1 to 128 letters, digits, `.`, `_` or `-`; any other name answers `failed`. Always runs on this node. |
 | [`selection`](#selection) | The text selected in the frontmost app. Needs the Accessibility permission on macOS; without it calls answer `denied`. Always runs on this node. |
-| [`shell`](#shell) | Runs programs listed under `[shell] allow` in plugin.toml. No shell is involved: `program` is an exact absolute path from that list, started with `args`. The program gets HOME, a fixed PATH, and `env`, whose names must be listed under `[shell] env`. Anything else answers `denied`. A program that runs past 60 seconds is killed and the call answers `timeout`. |
+| [`shell`](#shell) | Runs programs listed under `[shell] allow` in plugin.toml. No shell is involved: `program` is an exact absolute path from that list, started with `args`. The program gets HOME, USER and LOGNAME, a fixed PATH, and `env`, whose names must be listed under `[shell] env`. Anything else answers `denied`. A program that runs past 60 seconds is killed and the call answers `timeout`. |
 | [`speech`](#speech) | Speech to text. |
 | [`system`](#system) | The state of this device. Always runs on this node. |
 | [`timer`](#timer) | Timers. `after` and `every` return an id at once; `timer(id)` events follow. |
@@ -1106,15 +1106,16 @@ In a script:
 
 ## shell
 
-Runs programs listed under `[shell] allow` in plugin.toml. No shell is involved: `program` is an exact absolute path from that list, started with `args`. The program gets HOME, a fixed PATH, and `env`, whose names must be listed under `[shell] env`. Anything else answers `denied`. A program that runs past 60 seconds is killed and the call answers `timeout`.
+Runs programs listed under `[shell] allow` in plugin.toml. No shell is involved: `program` is an exact absolute path from that list, started with `args`. The program gets HOME, USER and LOGNAME, a fixed PATH, and `env`, whose names must be listed under `[shell] env`. Anything else answers `denied`. A program that runs past 60 seconds is killed and the call answers `timeout`.
 
 plugin.toml also needs `[shell] allow = ["/usr/bin/say"]` (exact absolute paths) and, for variables the plugin sets, `env = ["NAME"]`.
 
 ```wit
 /// Runs programs listed under `[shell] allow` in plugin.toml. No shell is
 /// involved: `program` is an exact absolute path from that list, started
-/// with `args`. The program gets HOME, a fixed PATH, and `env`, whose names
-/// must be listed under `[shell] env`. Anything else answers `denied`.
+/// with `args`. The program gets HOME, USER and LOGNAME, a fixed PATH, and
+/// `env`, whose names must be listed under `[shell] env`. Anything else
+/// answers `denied`.
 /// A program that runs past 60 seconds is killed and the call answers
 /// `timeout`.
 interface shell {
@@ -1350,7 +1351,11 @@ interface ui {
     choice-list,
     /// A short message that hides itself, after 4 s unless `timeout-ms`.
     toast,
-    /// Editable text to accept or cancel. Delivers `ui(review(..))`.
+    /// Editable text to accept or cancel. Delivers `ui(review(..))`. With
+    /// `choices`, each is a button under the text, such as a rewrite to run
+    /// on it. Pressing one closes the panel and delivers `ui(review(..))`
+    /// with `accepted` false and the text as it was left, then
+    /// `ui(choice(..))` with this panel's id and the button's index.
     review,
   }
 
@@ -1359,7 +1364,8 @@ interface ui {
     title: string,
     /// The caption, the toast, or the text to review.
     text: string,
-    /// The entries of a choice list; empty for the other kinds.
+    /// The entries of a choice list, or the buttons of a review; empty for
+    /// the other kinds.
     choices: list<string>,
     /// Hide after this many milliseconds.
     timeout-ms: option<u32>,
@@ -1391,7 +1397,7 @@ In a script:
 | `bricolo.ui.clear_tile()` | `true` | Removes the tile. |
 | `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=}}}` | `true` | Sets or replaces this script's widget in the hub's Widgets view: display only, up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set; `gauges` is optional. Only for values worth a glance; controls go in the tile. |
 | `bricolo.ui.clear_widget()` | `true` | Removes the widget. |
-| `bricolo.ui.show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=, on_review=}` | panel id | Shows a floating panel. `kind` is `"caption"`, `"toast"`, `"choice_list"` or `"review"`. `on_choice(index, label)` gets a 1-based index, or `nil, nil` when the user dismisses the list. `on_review(accepted, text)` gets the edited text. |
+| `bricolo.ui.show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=, on_review=}` | panel id | Shows a floating panel. `kind` is `"caption"`, `"toast"`, `"choice_list"` or `"review"`. `on_choice(index, label)` gets a 1-based index, or `nil, nil` when the user dismisses the list. `on_review(accepted, text)` gets the edited text. A review with `choices` shows them as buttons under the text; a press calls `on_review(false, text)`, then the review's `on_choice(index, label)`. |
 | `bricolo.ui.caption(text [, timeout_ms])` / `bricolo.ui.toast(text [, timeout_ms])` | panel id | Shortcuts for `show_panel`. A toast hides after 4 seconds unless `timeout_ms` says otherwise. |
 | `bricolo.ui.hide_panel(id)` | `true` | Hides one of this script's panels. Unknown ids are ignored. |
 
