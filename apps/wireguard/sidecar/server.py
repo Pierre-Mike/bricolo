@@ -45,6 +45,9 @@ PING = "/sbin/ping"
 MAX_BODY = 64 * 1024
 VERIFY_SECS = 10
 RETRY_FAILED_SECS = 60
+LINK_SETTLE_SECS = 5      # after a network change, wait this long before judging the tunnel
+SAME_SERVER_TRIES = 3     # recovery retries the chosen server this often before trying others
+HOME_RETRY_SECS = 300     # while on a fallback server, try the chosen one again this often
 
 
 def log(msg):
@@ -100,6 +103,17 @@ def list_app_conns(markers):
     return [(pids[pid], ip) for pid, ip in wg.parse_lsof(lsof.stdout) if pid in pids]
 
 
+def default_link():
+    """'en0 172.20.10.1': the interface and gateway of the default route, or None."""
+    try:
+        p = subprocess.run(["/sbin/route", "-n", "get", "default"], capture_output=True, text=True, timeout=3)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    iface = re.search(r"interface:\s*(\S+)", p.stdout)
+    gw = re.search(r"gateway:\s*(\S+)", p.stdout)
+    return f"{iface.group(1)} {gw.group(1) if gw else '-'}" if iface else None
+
+
 def tcp_probe(host, port=443, timeout=5):
     start = time.monotonic()
     try:
@@ -113,9 +127,11 @@ def tcp_probe(host, port=443, timeout=5):
 
 class Engine:
     def __init__(self, home=HOME, helper=run_helper, pinger=icmp_ping, ep_ping=endpoint_ping,
-                 probe=tcp_probe, clock=time.time, sleep=time.sleep, app_conns=list_app_conns):
+                 probe=tcp_probe, clock=time.time, sleep=time.sleep, app_conns=list_app_conns,
+                 link=default_link):
         self.home, self.helper, self.pinger, self.ep_ping = home, helper, pinger, ep_ping
-        self.app_conns = app_conns
+        self.app_conns, self.link = app_conns, link
+        self.link_seen, self.link_changed_at, self.last_home = None, 0, 0
         self.probe, self.clock, self.sleep = probe, clock, sleep
         self.lock = threading.Lock()          # guards the fields below
         self.action = threading.Lock()        # one connect/disconnect/recover at a time
@@ -229,7 +245,10 @@ class Engine:
         with self.lock:
             return {
                 "wanted": self.settings["wanted"], "state": self.state,
-                "server": self.settings["server"], "routes": self.settings["routes"],
+                # the server in use; "preferred" is the one chosen, which recovery
+                # may have left for a while
+                "server": self.live or self.settings["server"], "preferred": self.settings["server"],
+                "routes": self.settings["routes"],
                 "since": int(self.since) if self.since else None,
                 "ping_ms": round(self.ping_ms, 1) if self.ping_ms is not None else None,
                 "ms_ok": self.ms_ok,
@@ -329,25 +348,51 @@ class Engine:
             self._state("down", None if ok else out)
 
     def recover(self):
-        """The tunnel stopped answering: the same server once, then the next-fastest.
-        The routes stay on the tunnel throughout, so Microsoft traffic never leaks."""
+        """The tunnel stopped answering. Let a network change settle, retry the
+        chosen server a few times, and only then use the next-fastest one, for
+        a while: the chosen server stays the preference and is tried again
+        every HOME_RETRY_SECS. The routes stay on the tunnel throughout, so
+        Microsoft traffic never leaks."""
         with self.action:
             if self.settings["wanted"] != "up":
                 return
             self.last_retry = self.clock()
-            current = self.settings["server"]
+            preferred = self.settings["server"]
             self._state("connecting")
-            ok, err = self._bring_up(current)
-            if ok:
-                return self._state("up", live=current)
+            settle = self.link_changed_at + LINK_SETTLE_SECS - self.clock()
+            if settle > 0:
+                self.sleep(settle)
+            err = None
+            for attempt in range(SAME_SERVER_TRIES):
+                ok, err = self._bring_up(preferred)
+                if ok:
+                    return self._state("up", live=preferred)
+                log(f"{preferred} attempt {attempt + 1} failed: {err}")
+                self.sleep(2)
             for cand in self.best():
-                if cand["name"] == current:
+                if cand["name"] == preferred:
                     continue
                 if self._bring_up(cand["name"])[0]:
-                    log(f"recovered on {cand['name']}")
-                    self.set(server=cand["name"])
-                    return self._state("up", live=cand["name"])
+                    log(f"recovered on {cand['name']}; will try {preferred} again in {HOME_RETRY_SECS // 60} min")
+                    self.last_home = self.clock()
+                    return self._state("up", f"on {cand['name']} while {preferred} does not answer", live=cand["name"])
             self._state("failed", err or "no server answers")
+
+    def go_home(self):
+        """On a fallback server: back to the chosen one if it answers now."""
+        with self.action:
+            preferred, fallback = self.settings["server"], self.live
+            self.last_home = self.clock()
+            host = next((s["endpoint"] for s in self.servers() if s["name"] == preferred), None)
+            ms, loss = self.ep_ping(host) if host else (None, 1.0)
+            if ms is None or loss > 0:
+                return
+            if self._bring_up(preferred)[0]:
+                log(f"back on {preferred}")
+                return self._state("up", live=preferred)
+            log(f"{preferred} still failing; staying on {fallback}")
+            if not self._bring_up(fallback)[0]:
+                self._state("failed", f"{preferred} and {fallback} do not answer")
 
     def best(self):
         now = self.clock()
@@ -414,10 +459,24 @@ class Engine:
             self.action.release()
 
     # ---- background monitor ----
+    def note_link(self):
+        """Watch the default route. A change restarts the silence count, so the
+        moments the network takes to switch don't count as a dead tunnel."""
+        link = self.link()
+        if link == self.link_seen:
+            return
+        if self.link_seen is not None:
+            log(f"network changed: {self.link_seen} -> {link}")
+            self.link_changed_at = self.clock()
+            with self.lock:
+                self.last_ok = self.link_changed_at
+        self.link_seen = link
+
     def tick(self):
         s = self.settings
         if s["wanted"] != "up":
             return
+        self.note_link()
         now = self.clock()
         if self.state == "up":
             ms = self.pinger(s["ping_target"])
@@ -430,6 +489,8 @@ class Engine:
             if silent >= s["fail_secs"]:
                 log(f"tunnel silent for {silent:.0f} s, recovering")
                 return self.recover()
+            if self.live and self.live != s["server"] and now - self.last_home >= HOME_RETRY_SECS:
+                return self.go_home()
             if now - self.ms_checked >= s["ms_check_secs"]:
                 self._ms_check()
             if now - self.last_watch >= s["watch_secs"]:

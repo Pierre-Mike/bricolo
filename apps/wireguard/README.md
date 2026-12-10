@@ -42,7 +42,7 @@ Remove: `bricolo sidecar remove wireguard`, `bricolo uninstall wireguard`, `sudo
 
 ## Behaviour
 
-- **Fail closed.** When the tunnel stops answering for 20 s, the routes stay on it, so nothing leaks. The sidecar retries the same server, then the next-fastest, then retries every 60 s and the tile shows FAILED. Switch it off to go direct on purpose.
+- **Fail closed.** When the tunnel stops answering for 20 s, the routes stay on it, so nothing leaks. A network change (the default route moving, say from the iPhone to Ethernet) restarts that count and gets 5 s to settle. Recovery retries the chosen server 3 times, then uses the next-fastest one, and tries the chosen one again every 5 minutes; `/status` shows both (`server` in use, `preferred` chosen). When nothing answers, the tile shows FAILED and the sidecar retries every 60 s. Switch it off to go direct on purpose.
 - **Best server.** `/best` pings every server's endpoint from outside the tunnel. A switch that fails goes back to the previous server and marks the new one bad for 6 hours. `auto_best_hours > 0` switches automatically when a server is at least 20 % faster.
 - **Remembers.** `wanted` survives restarts: the sidecar brings the tunnel back up when it starts.
 - **Safe config.** `bricolo-wg` refuses PreUp/PostUp/PreDown/PostDown, DNS, Table and any unknown key, and checks every value's characters.

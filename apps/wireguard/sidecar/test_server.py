@@ -22,6 +22,8 @@ class Fake:
     def __init__(self):
         self.calls, self.up_on, self.dead, self.gateway_ok = [], None, set(), True
         self.ks = "off"
+        self.flaky = {}  # endpoint -> how many more "up"s fail to verify
+        self.blind = False
         self.ep = {}  # endpoint -> (ms, loss)
 
     def helper(self, *args):
@@ -31,6 +33,9 @@ class Fake:
                 text = f.read()
             assert "DNS" not in text and "0.0.0.0/0" not in text
             self.up_on = server.wg.endpoint_host(text)
+            self.blind = self.flaky.get(self.up_on, 0) > 0
+            if self.blind:
+                self.flaky[self.up_on] -= 1
             return True, "up utun9"
         if args[0] == "down":
             self.up_on = None
@@ -44,7 +49,9 @@ class Fake:
         return False, "?"
 
     def pinger(self, target):
-        return None if (self.up_on is None or self.up_on in self.dead or not self.gateway_ok) else 40.0
+        if self.up_on is None or self.up_on in self.dead or not self.gateway_ok or self.blind:
+            return None
+        return 40.0
 
     def ep_ping(self, host):
         return self.ep.get(host, (None, 1.0))
@@ -73,8 +80,9 @@ class EngineTest(unittest.TestCase):
         self.e = server.Engine(home=self.home, helper=self.fake.helper, pinger=self.fake.pinger,
                                ep_ping=self.fake.ep_ping, probe=lambda h: 200.0,
                                clock=lambda: self.now[0], sleep=lambda s: None,
-                               app_conns=lambda markers: self.conns)
+                               app_conns=lambda markers: self.conns, link=lambda: self.link[0])
         self.conns = []
+        self.link = ["en9 172.20.10.1"]
 
     def silence(self):
         self.e.tick()
@@ -208,6 +216,56 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((st["state"], st["server"]), ("up", "US-NY-837"))
         self.assertNotIn(("down",), self.fake.calls)  # never opened the routes
 
+    def test_recovery_keeps_the_preference_and_goes_home(self):
+        self.e.connect()
+        self.fake.dead.add("1.1.1.1")
+        self.silence()
+        st = self.e.status()
+        self.assertEqual((st["state"], st["server"], st["preferred"]), ("up", "US-NY-837", "US-MA-215"))
+        self.assertEqual(self.e.load_settings()["server"], "US-MA-215")
+        self.e.tick()
+        self.assertEqual(self.e.status()["server"], "US-NY-837")  # too soon to go home
+        self.fake.dead.discard("1.1.1.1")
+        self.now[0] += server.HOME_RETRY_SECS
+        self.e.tick()
+        self.assertEqual(self.e.status()["server"], "US-MA-215")
+
+    def test_go_home_stays_put_when_home_still_fails(self):
+        self.e.connect()
+        self.fake.dead.add("1.1.1.1")
+        self.silence()
+        self.now[0] += server.HOME_RETRY_SECS
+        self.e.tick()
+        st = self.e.status()
+        self.assertEqual((st["state"], st["server"]), ("up", "US-NY-837"))
+
+    def test_recovery_retries_the_chosen_server_first(self):
+        self.e.connect()
+        self.fake.flaky["1.1.1.1"] = 2  # two failed attempts, then it answers
+        self.fake.gateway_ok = False
+        self.e.tick()
+        self.now[0] += self.e.settings["fail_secs"]
+        self.fake.gateway_ok = True
+        self.e.tick()
+        st = self.e.status()
+        self.assertEqual((st["state"], st["server"]), ("up", "US-MA-215"))
+
+    def test_network_change_restarts_the_silence_count(self):
+        self.e.connect()
+        self.e.tick()
+        self.fake.gateway_ok = False
+        self.now[0] += self.e.settings["fail_secs"] - 1
+        self.e.tick()
+        self.link[0] = "en0 192.168.8.1"  # the Mac moves to another link
+        self.now[0] += 2
+        self.e.tick()
+        self.assertEqual(self.e.status()["state"], "up")  # silence counts from the change
+        self.now[0] += self.e.settings["fail_secs"]
+        self.fake.gateway_ok = True
+        self.fake.dead.add("1.1.1.1")
+        self.e.tick()
+        self.assertEqual(self.e.status()["server"], "US-NY-837")  # now it recovers
+
     def test_tick_fails_closed_when_nothing_answers(self):
         self.e.connect()
         self.fake.gateway_ok = False
@@ -263,7 +321,7 @@ class HttpTest(unittest.TestCase):
         home = make_home({"US-MA-215": "1.1.1.1"})
         server.ENGINE = server.Engine(home=home, helper=cls.fake.helper, pinger=cls.fake.pinger,
                                       ep_ping=lambda h: (100.0, 0.0), probe=lambda h: 200.0,
-                                      sleep=lambda s: None, app_conns=lambda m: [])
+                                      sleep=lambda s: None, app_conns=lambda m: [], link=lambda: None)
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.base = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
