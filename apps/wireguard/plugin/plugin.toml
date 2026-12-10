@@ -1,0 +1,20 @@
+name = "wireguard"
+version = "0.1.0"
+description = "Tile and widget for the WireGuard sidecar: switch the tunnel on and off, pick a server, see live ping."
+# Standard library interfaces the component imports. `bricolo check` fails if
+# the component imports one that is not listed here.
+imports = ["log", "timer", "http", "ui"]
+# The built component, relative to this folder. Only `bricolo install` reads it.
+wasm = "target/wasm32-wasip2/release/wireguard.wasm"
+
+# The WireGuard sidecar. Keep it in step with `url` below.
+# 127.0.0.1 and localhost are different entries.
+[http]
+allow = ["127.0.0.1:8810"]
+
+# Defaults passed to init as JSON. Override them in node.toml under
+# [plugins.wireguard].
+[settings]
+url = "http://127.0.0.1:8810"
+poll_ms = 500
+timeout_ms = 5000

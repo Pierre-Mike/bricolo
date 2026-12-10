@@ -1,0 +1,225 @@
+#!/bin/bash
+# bricolo-wg: the only command the wireguard sidecar may run as root.
+#
+#   bricolo-wg up <config> [<domains>]   validate, copy to /etc/wireguard, bring up
+#   bricolo-wg down                      bring down, remove our DNS resolver files
+#   bricolo-wg show                      wg show dump for the tunnel
+#   bricolo-wg check <config>            validate only (no root needed)
+#   bricolo-wg killswitch on|off|status  firewall: the tunnel's routes may only leave
+#                                        through the tunnel, even if it dies
+#
+# Installed root-owned at /usr/local/sbin/bricolo-wg by install.sh. It refuses any
+# config line that could run a command (PreUp, PostUp, ...) or change DNS globally.
+set -euo pipefail
+umask 077
+
+LIBEXEC=/usr/local/libexec/bricolo-wg
+CONF=/etc/wireguard/bricolo.conf
+RUN=/var/run/wireguard
+RESOLVERS=$RUN/bricolo.resolvers
+MARKER="# managed by bricolo-wg"
+GATEWAY_DNS=10.2.0.1
+ANCHOR=com.apple/bricolo-wg            # /etc/pf.conf evaluates every com.apple/* anchor
+KS_FLAG=$RUN/bricolo.killswitch       # present while the kill switch is wanted
+KS_TOKEN=$RUN/bricolo.pftoken         # our reference on pf being enabled
+KS_TABLE=/etc/wireguard/bricolo.block
+export PATH="$LIBEXEC:/usr/bin:/bin:/usr/sbin:/sbin"
+export LC_ALL=C
+
+die() { echo "bricolo-wg: $*" >&2; exit 1; }
+wgq() { "$LIBEXEC/bash" "$LIBEXEC/wg-quick" "$@"; }
+
+validate() { # $1 = file; prints the cleaned config on stdout
+	local n=0 line key value section=""
+	while IFS= read -r line || [[ -n $line ]]; do
+		n=$((n + 1))
+		line="${line%%#*}"
+		line="$(printf '%s' "$line" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+		[[ -z $line ]] && continue
+		if [[ $line == "[Interface]" || $line == "[Peer]" ]]; then
+			section=$line; echo "$line"; continue
+		fi
+		[[ $line == *=* ]] || die "line $n: not key = value"
+		key="$(printf '%s' "${line%%=*}" | sed -E 's/[[:space:]]+$//')"
+		value="$(printf '%s' "${line#*=}" | sed -E 's/^[[:space:]]+//')"
+		case "$section/$key" in
+		"[Interface]/PrivateKey" | "[Peer]/PublicKey" | "[Peer]/PresharedKey")
+			[[ $value =~ ^[A-Za-z0-9+/]{42,43}=?$ ]] || die "line $n: bad $key" ;;
+		"[Interface]/Address" | "[Peer]/AllowedIPs")
+			[[ $value =~ ^[0-9A-Fa-f:./,\ ]+$ ]] || die "line $n: bad $key" ;;
+		"[Interface]/MTU")
+			[[ $value =~ ^[0-9]{3,5}$ ]] || die "line $n: bad MTU" ;;
+		"[Peer]/Endpoint")
+			[[ $value =~ ^[-A-Za-z0-9.]+:[0-9]{1,5}$|^\[[0-9A-Fa-f:]+\]:[0-9]{1,5}$ ]] || die "line $n: bad Endpoint" ;;
+		"[Peer]/PersistentKeepalive")
+			[[ $value =~ ^[0-9]{1,5}$ ]] || die "line $n: bad PersistentKeepalive" ;;
+		*) die "line $n: '$key' is not allowed in ${section:-the file header}" ;;
+		esac
+		echo "$key = $value"
+	done <"$1"
+}
+
+resolvers_on() { # $1 = domains file
+	local d n=0
+	: >"$RESOLVERS"
+	mkdir -p /etc/resolver
+	while IFS= read -r d || [[ -n $d ]]; do
+		n=$((n + 1))
+		d="${d%%#*}"; d="$(printf '%s' "$d" | tr -d '[:space:]' | tr 'A-Z' 'a-z')"
+		[[ -z $d ]] && continue
+		[[ $d =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || die "domains line $n: bad domain"
+		if [[ -e /etc/resolver/$d ]] && ! grep -qF "$MARKER" "/etc/resolver/$d"; then
+			echo "bricolo-wg: skipping /etc/resolver/$d (not ours)" >&2; continue
+		fi
+		printf '%s\nnameserver %s\n' "$MARKER" "$GATEWAY_DNS" >"/etc/resolver/$d"
+		chmod 644 "/etc/resolver/$d"
+		echo "$d" >>"$RESOLVERS"
+	done <"$1"
+}
+
+resolvers_off() {
+	local f
+	for f in /etc/resolver/*; do
+		[[ -f $f ]] && grep -qF "$MARKER" "$f" && rm -f "$f"
+	done
+	rm -f "$RESOLVERS"
+}
+
+routing_of() { # the routes, in a stable order
+	grep -E '^AllowedIPs = ' <<<"$1" | sed 's/^AllowedIPs = //' | tr ',' '\n' | tr -d ' ' | sort
+}
+
+addresses_of() { # one address per line
+	grep -E '^Address = ' <<<"$1" | sed 's/^Address = //' | tr ',' '\n' | tr -d ' ' | sort
+}
+
+sync_addresses() { # $1 iface, $2 old list, $3 new list: add new, drop gone (like wg-quick)
+	local a
+	for a in $3; do  # always (re)add: the interface may be missing one the config lists
+		if [[ $a == *:* ]]; then ifconfig "$1" inet6 "$a" alias 2>/dev/null || true
+		else ifconfig "$1" inet "$a" "${a%%/*}" alias 2>/dev/null || true; fi
+	done
+	for a in $2; do
+		grep -qxF "$a" <<<"$3" && continue
+		if [[ $a == *:* ]]; then ifconfig "$1" inet6 "${a%%/*}" -alias 2>/dev/null || true
+		else ifconfig "$1" inet "${a%%/*}" -alias 2>/dev/null || true; fi
+	done
+}
+
+add_routes() { # $1 iface, $2 routes (one per line): add each; ones already there stay
+	local r fam
+	for r in $2; do
+		[[ $r == */0 ]] && continue  # wg-quick's default-route handling, leave it alone
+		[[ $r == *:* ]] && fam=inet6 || fam=inet
+		route -q -n add -$fam "$r" -interface "$1" >/dev/null 2>&1 || true
+	done
+}
+
+ks_apply() { # (re)load the rules for the current config and interface
+	[[ -f $CONF ]] || die "kill switch: no tunnel config yet"
+	local routes iface="utun_none"
+	routes="$(routing_of "$(cat "$CONF")")"
+	grep -q '/0$' <<<"$routes" && die "kill switch needs a routes list, not all traffic"
+	is_up && iface="$(cat "$RUN/bricolo.name")"
+	printf '%s\n' "$routes" >"$KS_TABLE"
+	chmod 600 "$KS_TABLE"
+	pfctl -s Anchors 2>/dev/null | grep -q 'com.apple' || pfctl -q -f /etc/pf.conf 2>/dev/null
+	printf '%s\n' \
+		"table <bricolo_wg> persist file \"$KS_TABLE\"" \
+		"pass out quick on $iface to <bricolo_wg> keep state" \
+		"block return out quick to <bricolo_wg>" | pfctl -q -a "$ANCHOR" -f - 2>/dev/null || die "kill switch: pfctl refused the rules"
+	if ! pfctl -s info 2>/dev/null | grep -q 'Status: Enabled' || [[ ! -f $KS_TOKEN ]]; then
+		pfctl -E 2>&1 | sed -n 's/^Token : //p' >"$KS_TOKEN"
+	fi
+	: >"$KS_FLAG"
+}
+
+ks_clear() {
+	pfctl -q -a "$ANCHOR" -F all 2>/dev/null || true
+	[[ -s $KS_TOKEN ]] && pfctl -q -X "$(cat "$KS_TOKEN")" 2>/dev/null || true
+	rm -f "$KS_FLAG" "$KS_TOKEN" "$KS_TABLE"
+}
+
+ks_wanted() { [[ -f $KS_FLAG ]]; }
+
+is_up() { [[ -f $RUN/bricolo.name ]] && ifconfig "$(cat "$RUN/bricolo.name")" >/dev/null 2>&1; }
+
+cmd="${1:-}"
+case "$cmd" in
+up)
+	[[ $# -ge 2 && $# -le 3 ]] || die "usage: bricolo-wg up <config> [<domains>]"
+	[[ -f $2 ]] || die "no such config: $2"
+	cleaned="$(validate "$2")" || exit 1
+	grep -q '^\[Interface\]' <<<"$cleaned" && grep -q '^\[Peer\]' <<<"$cleaned" || die "config needs [Interface] and [Peer]"
+	if [[ $# -eq 3 ]]; then [[ -f $3 ]] || die "no such domains file: $3"; fi
+	mkdir -p /etc/wireguard "$RUN"
+	NEW_ROUTES="$(routing_of "$cleaned")"
+	OLD_ROUTES=""
+	[[ -f $CONF ]] && OLD_ROUTES="$(routing_of "$(cat "$CONF")")"
+	if is_up && [[ -f $CONF ]] && [[ -z "$(comm -23 <(printf '%s\n' "$OLD_ROUTES") <(printf '%s\n' "$NEW_ROUTES"))" ]]; then
+		# Same routes, or only new ones: swap key and peer in place. The routes
+		# and DNS resolvers never go away, so nothing leaks while switching
+		# servers or while the app watcher pins a new address.
+		IFACE="$(cat "$RUN/bricolo.name")"
+		OLD_ADDRS="$(addresses_of "$(cat "$CONF")")"
+		NEW_ADDRS="$(addresses_of "$cleaned")"
+		printf '%s\n' "$cleaned" >"$CONF"
+		chmod 600 "$CONF"
+		STRIPPED="$(mktemp)"
+		wgq strip "$CONF" >"$STRIPPED"
+		wg syncconf "$IFACE" "$STRIPPED" || { rm -f "$STRIPPED"; die "wg syncconf failed"; }
+		rm -f "$STRIPPED"
+		sync_addresses "$IFACE" "$OLD_ADDRS" "$NEW_ADDRS"
+		ADDED="$(comm -13 <(printf '%s\n' "$OLD_ROUTES") <(printf '%s\n' "$NEW_ROUTES"))"
+		if [[ -n $ADDED ]]; then add_routes "$IFACE" "$ADDED"   # the watcher pinned new ranges
+		else add_routes "$IFACE" "$NEW_ROUTES"; fi              # a swap: repair any missing route
+		if [[ $# -eq 3 ]]; then resolvers_on "$3"; else resolvers_off; fi
+		ks_wanted && ks_apply
+		echo "swapped $(cat "$RUN/bricolo.name")"
+		exit 0
+	fi
+	is_up && { wgq down "$CONF" >/dev/null 2>&1 || true; }
+	resolvers_off
+	printf '%s\n' "$cleaned" >"$CONF"
+	chmod 600 "$CONF"
+	wgq up "$CONF" >/dev/null
+	if [[ $# -eq 3 ]]; then resolvers_on "$3"; fi
+	ks_wanted && ks_apply
+	dscacheutil -flushcache 2>/dev/null || true
+	killall -HUP mDNSResponder 2>/dev/null || true
+	echo "up $(cat "$RUN/bricolo.name")"
+	;;
+down)
+	[[ $# -eq 1 ]] || die "usage: bricolo-wg down"
+	resolvers_off
+	if is_up; then wgq down "$CONF" >/dev/null 2>&1 || true; fi
+	dscacheutil -flushcache 2>/dev/null || true
+	killall -HUP mDNSResponder 2>/dev/null || true
+	echo "down"
+	;;
+check)
+	[[ $# -eq 2 && -f $2 ]] || die "usage: bricolo-wg check <config>"
+	validate "$2" >/dev/null && echo "ok"
+	;;
+killswitch)
+	[[ $# -eq 2 ]] || die "usage: bricolo-wg killswitch on|off|status"
+	mkdir -p "$RUN"
+	case "$2" in
+	on) ks_apply; echo "killswitch on" ;;
+	off) ks_clear; echo "killswitch off" ;;
+	status)
+		if ks_wanted && pfctl -a "$ANCHOR" -s rules 2>/dev/null | grep -q bricolo_wg; then
+			echo "on $(pfctl -a "$ANCHOR" -t bricolo_wg -T show 2>/dev/null | wc -l | tr -d ' ') ranges"
+		else echo "off"; fi ;;
+	*) die "usage: bricolo-wg killswitch on|off|status" ;;
+	esac
+	;;
+show)
+	[[ $# -eq 1 ]] || die "usage: bricolo-wg show"
+	is_up || { echo "down"; exit 0; }
+	wg show "$(cat "$RUN/bricolo.name")" dump
+	;;
+*)
+	die "usage: bricolo-wg up <config> [<domains>] | down | show | check <config> | killswitch on|off|status"
+	;;
+esac
