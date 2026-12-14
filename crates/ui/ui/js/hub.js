@@ -764,6 +764,8 @@ function draw() {
     }
     return;
   }
+  // A status tick redraws the same view; keep where the user had scrolled.
+  const scroll = root.dataset.view === view.current ? root.scrollTop : 0;
   root.dataset.view = view.current;
   root.dataset.connected = String(model.connected);
   root.classList.toggle("fill", view.current === "logs");
@@ -774,6 +776,7 @@ function draw() {
   const tools = content.querySelector?.(":scope > .toolbar[data-header]");
   $("toolbar").replaceChildren(...(tools ? [tools] : []));
   root.replaceChildren(content);
+  root.scrollTop = scroll;
   pack(root);
 }
 

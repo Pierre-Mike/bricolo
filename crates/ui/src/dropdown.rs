@@ -1,6 +1,6 @@
 //! Where the hub drops down, from its chord or the menu bar: centred on
-//! the screen that holds the pointer, flush under the menu bar, three
-//! quarters of the screen wide and half of it tall. On a MacBook with a
+//! the screen that holds the pointer, flush under the menu bar, nine
+//! tenths of the screen wide and tall. On a MacBook with a
 //! notch the menu bar is as tall as the notch, so the hub hangs from it.
 
 /// The chord that toggles the hub, unless `BRICOLO_UI_CHORD` names another.
@@ -8,7 +8,7 @@ pub const CHORD: &str = "cmd+`";
 
 /// The hub's size when it drops down, as fractions of the visible frame's
 /// width and height.
-pub const SIZE: (f64, f64) = (0.75, 0.5);
+pub const SIZE: (f64, f64) = (0.9, 0.9);
 
 /// A rectangle in points. `y` grows upwards, as in AppKit, so `y` is the
 /// bottom edge.
@@ -79,11 +79,11 @@ mod tests {
         // A 14-inch MacBook Pro: 1512 x 982, a 37 pt menu bar, the Dock
         // hidden.
         let visible = rect(0.0, 0.0, 1512.0, 945.0);
-        assert_eq!(frame(visible, SIZE), rect(189.0, 472.0, 1134.0, 473.0));
+        assert_eq!(frame(visible, SIZE), rect(76.0, 94.0, 1361.0, 851.0));
         // A screen left of the main one, with a Dock at the bottom.
         let visible = rect(-1920.0, 80.0, 1920.0, 975.0);
         let f = frame(visible, SIZE);
-        assert_eq!(f, rect(-1680.0, 567.0, 1440.0, 488.0));
+        assert_eq!(f, rect(-1824.0, 177.0, 1728.0, 878.0));
         assert_eq!(f.y + f.height, visible.y + visible.height);
     }
 
