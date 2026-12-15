@@ -1,9 +1,9 @@
 name = "dictation"
 version = "0.1.0"
-description = "Hold Fn or press a chord to dictate; the take is cleaned and shown for review, with buttons that rewrite it with Claude, then pasted."
+description = "Hold Fn or press a chord to dictate, with the words shown live when the model streams; the take is cleaned and shown for review, with buttons that rewrite it with Claude, then pasted or typed."
 # Standard library interfaces the component imports. `bricolo check` fails if
 # the component imports one that is not listed here.
-imports = ["log", "kv", "timer", "hotkey", "mic", "speech", "clipboard", "keyboard", "ui", "shell", "disk", "audio"]
+imports = ["log", "kv", "timer", "hotkey", "mic", "speech", "clipboard", "keyboard", "ui", "shell", "disk", "audio", "http"]
 # The rewrite presets and the start sound, read only. mic writes into this
 # plugin's own data folder, which speech.transcribe-file accepts without a
 # grant.
@@ -17,6 +17,10 @@ wasm = "target/wasm32-wasip2/release/dictation.wasm"
 # media-control pauses and resumes the music; claude rewrites the take.
 [shell]
 allow = ["/opt/homebrew/bin/media-control", "/Users/me/.local/bin/claude"]
+
+# The speech server's /health, to learn whether its model streams.
+[http]
+allow = ["127.0.0.1:8765"]
 
 # Defaults passed to init as JSON. Override them in node.toml under
 # [plugins.dictation]. `speech` needs a [speech] server in node.toml.
@@ -40,6 +44,11 @@ claude = "/Users/me/.local/bin/claude"
 paste = "cmd+v"
 # Played on each press; "" turns it off.
 start_sound = "/System/Library/Sounds/Tink.aiff"
+# How often the caption shows the words heard so far, in ms; 0 turns it off.
+live_ms = 600
+# Live words show only when this says the model streams; "" skips the check.
+# Its host:port must stay in [http] allow above.
+live_check = "http://127.0.0.1:8765/health"
 
 # How the hub's Settings tab shows these.
 [settings_ui.chord]
@@ -63,6 +72,13 @@ label = "Wake the microphone at start"
 label = "Start sound"
 choices = ["/System/Library/Sounds/Tink.aiff", "/System/Library/Sounds/Pop.aiff", "/System/Library/Sounds/Glass.aiff", ""]
 help = "Empty turns it off."
+
+[settings_ui.live_ms]
+label = "Live words every (ms)"
+help = "How often the caption shows the words so far, when the model streams; 0 turns it off."
+
+[settings_ui.live_check]
+help = "The speech server's health URL; must stay in [http] allow of plugin.toml."
 
 [settings_ui.media_control]
 help = "Must stay in [shell] allow of plugin.toml."

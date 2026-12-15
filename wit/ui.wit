@@ -76,6 +76,7 @@ interface ui {
     /// on it. Pressing one closes the panel and delivers `ui(review(..))`
     /// with `accepted` false and the text as it was left, then
     /// `ui(choice(..))` with this panel's id and the button's index.
+    /// ctrl+enter presses the last button.
     review,
   }
 
