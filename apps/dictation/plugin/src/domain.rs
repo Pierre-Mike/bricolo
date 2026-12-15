@@ -30,6 +30,12 @@ pub struct Settings {
     pub prime_mic: bool,
     /// The chord that pastes: "cmd+v" on macOS, "ctrl+v" on Linux.
     pub paste: String,
+    /// How often the live caption re-reads the take while recording; 0
+    /// turns it off.
+    pub live_ms: u32,
+    /// The speech server's health URL. Live text shows only when it says
+    /// the model streams; `None` skips the check and always shows it.
+    pub live_check: Option<String>,
 }
 
 impl Default for Settings {
@@ -45,6 +51,8 @@ impl Default for Settings {
             start_sound: Some("/System/Library/Sounds/Tink.aiff".into()),
             prime_mic: true,
             paste: "cmd+v".into(),
+            live_ms: 600,
+            live_check: Some("http://127.0.0.1:8765/health".into()),
         }
     }
 }
@@ -81,6 +89,8 @@ impl Settings {
             start_sound: optional("start_sound", d.start_sound),
             prime_mic: c["prime_mic"].as_bool().unwrap_or(d.prime_mic),
             paste: text("paste", d.paste),
+            live_ms: num("live_ms", d.live_ms),
+            live_check: optional("live_check", d.live_check),
         }
     }
 
@@ -114,6 +124,68 @@ pub fn tile_status(s: &Settings) -> String {
         ""
     };
     format!("{hold}{} to start and stop", s.chord)
+}
+
+/// Whether the speech server's `/health` JSON says its model streams, so
+/// re-reading the take while it records is cheap enough to show live.
+pub fn streams(health: &str) -> bool {
+    let Ok(h) = serde_json::from_str::<Value>(health) else {
+        return false;
+    };
+    h["streams"] == Value::Bool(true) || h["dictate"] == Value::Bool(true)
+}
+
+/// The most a live caption shows: about two lines of the caption panel.
+pub const LIVE_CHARS: usize = 90;
+
+/// The end of `text`, cut at a word, so the caption shows the words being
+/// said rather than the first ones.
+pub fn tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let start = text.char_indices().nth(count - max).map_or(0, |(i, _)| i);
+    let cut = &text[start..];
+    let cut = match cut.find(' ') {
+        Some(i) if i + 1 < cut.len() => &cut[i + 1..],
+        _ => cut,
+    };
+    format!("…{cut}")
+}
+
+/// Bytes of audio below which a live pass is not worth it: half a second
+/// of 16 kHz mono 16-bit.
+pub const LIVE_MIN_BYTES: usize = 16_000;
+
+/// The recording so far as a WAV file a speech server reads. ffmpeg writes
+/// the sizes in the header only when it stops, so a growing file says it
+/// holds no audio: this sets the RIFF and data sizes to what is there.
+/// `None` when there is no data chunk yet or too little audio.
+pub fn wav_so_far(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
+        if id == b"data" {
+            let start = at + 8;
+            // Whole samples only.
+            let len = (bytes.len() - start) & !1;
+            if len < LIVE_MIN_BYTES {
+                return None;
+            }
+            bytes.truncate(start + len);
+            bytes[at + 4..at + 8].copy_from_slice(&(len as u32).to_le_bytes());
+            let riff = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+            return Some(bytes);
+        }
+        at += 8 + size + (size & 1);
+    }
+    None
 }
 
 /// The text a review panel hands back to paste: none when it was cancelled
@@ -174,7 +246,15 @@ pub enum Input {
     TimeUp,
     /// Whether `StartRecording` paused something.
     MediaPaused(bool),
+    /// Whether this take shows its words live, answered with `MediaPaused`
+    /// before `Started`.
+    LiveReady(bool),
     Started(Result<u64, String>),
+    /// The live timer fired.
+    LiveTick,
+    /// What a live pass heard so far; `None` when it heard nothing yet or
+    /// failed.
+    Heard(Option<String>),
     Stopped(Result<String, String>),
     Transcribed(Result<String, String>),
     /// The tile's rewrite button, with whether a take is saved.
@@ -207,12 +287,23 @@ pub enum Action {
         ms: u32,
     },
     CancelSafetyTimer,
+    /// Starts the timer that answers `LiveTick`.
+    StartLiveTimer {
+        ms: u32,
+    },
+    /// Transcribes recording `id` as it is so far. Answers `Heard`.
+    Peek(u64),
     /// Answers `Stopped`.
     StopRecording(u64),
     CancelRecording(u64),
     /// Answers `Transcribed`.
     Transcribe(String),
-    Caption(String),
+    /// The small panel at the bottom of the screen: a line of `title` and
+    /// the `text`.
+    Caption {
+        title: String,
+        text: String,
+    },
     HideCaption,
     Toast(String),
     Info(String),
@@ -239,6 +330,10 @@ pub struct Dictation {
     held_long: bool,
     /// Whether the hold key started this recording.
     by_hold: bool,
+    /// Whether this take shows its words live.
+    live: bool,
+    /// The words the last live pass heard.
+    heard: String,
 }
 
 impl Dictation {
@@ -250,6 +345,8 @@ impl Dictation {
             holding: false,
             held_long: false,
             by_hold: false,
+            live: false,
+            heard: String::new(),
         }
     }
 
@@ -301,11 +398,32 @@ impl Dictation {
                 self.media_paused |= paused;
                 vec![]
             }
+            (Input::LiveReady(live), State::Starting) => {
+                self.live = live && self.settings.live_ms > 0;
+                vec![]
+            }
             (Input::Started(Ok(id)), State::Starting) => {
                 self.state = State::Recording(id);
-                vec![Action::StartSafetyTimer {
+                let mut out = vec![Action::StartSafetyTimer {
                     ms: self.settings.max_secs.saturating_mul(1000),
-                }]
+                }];
+                out.extend(self.live_timer());
+                out
+            }
+            (Input::LiveTick, State::Recording(id)) if self.live => vec![Action::Peek(id)],
+            (Input::Heard(text), State::Recording(_)) => {
+                let mut out = vec![];
+                if let Some(text) = text.map(|t| clean(&t, true)).filter(|t| !t.is_empty())
+                    && text != self.heard
+                {
+                    out.push(Action::Caption {
+                        title: self.recording_hint(),
+                        text: tail(&text, LIVE_CHARS),
+                    });
+                    self.heard = text;
+                }
+                out.extend(self.live_timer());
+                out
             }
             (Input::Started(Err(e)), State::Starting) => {
                 let mut out = self.resume_media();
@@ -346,7 +464,13 @@ impl Dictation {
             }
             (Input::RewritePicked(label), State::Idle) => {
                 self.state = State::Rewriting;
-                vec![Action::Caption(format!("{label}…")), Action::Rewrite]
+                vec![
+                    Action::Caption {
+                        title: String::new(),
+                        text: format!("{label}…"),
+                    },
+                    Action::Rewrite,
+                ]
             }
             (Input::RewritePicked(_), _) => vec![Action::Toast("Dictation is busy".into())],
             (Input::Rewritten(Err(e)), State::Rewriting) => {
@@ -381,26 +505,54 @@ impl Dictation {
     fn start(&mut self, by_hold: bool) -> Vec<Action> {
         self.by_hold = by_hold;
         self.state = State::Starting;
+        self.live = false;
+        self.heard.clear();
         // The caption shows on the press, before the mic is open, so the
-        // key feels instant. The mic's own limit is a backstop, should the
-        // safety stop not fire.
-        let caption = if by_hold {
-            "recording; let go of Fn to stop".to_string()
-        } else {
-            format!("recording; {} to stop", self.settings.chord)
-        };
+        // key feels instant. It stays up for the whole take, with the words
+        // so far when the model streams. The mic's own limit is a backstop,
+        // should the safety stop not fire.
         vec![
-            Action::Caption(caption),
+            Action::Caption {
+                title: self.recording_hint(),
+                text: "Listening…".into(),
+            },
             Action::StartRecording {
                 max_secs: self.settings.max_secs + 5,
             },
         ]
     }
 
+    /// The caption's top line while recording: how to stop.
+    fn recording_hint(&self) -> String {
+        if self.by_hold {
+            "Recording · let go of Fn to stop".into()
+        } else {
+            format!("Recording · {} to stop", self.settings.chord)
+        }
+    }
+
+    fn live_timer(&self) -> Vec<Action> {
+        if !self.live {
+            return vec![];
+        }
+        vec![Action::StartLiveTimer {
+            ms: self.settings.live_ms,
+        }]
+    }
+
     fn stop(&mut self, id: u64) -> Vec<Action> {
         self.state = State::Transcribing;
+        // The words heard live stay up while the last pass runs.
+        let text = if self.heard.is_empty() {
+            "…".to_string()
+        } else {
+            tail(&self.heard, LIVE_CHARS)
+        };
         vec![
-            Action::Caption("transcribing…".into()),
+            Action::Caption {
+                title: "Transcribing…".into(),
+                text,
+            },
             Action::CancelSafetyTimer,
             Action::StopRecording(id),
         ]
@@ -989,7 +1141,10 @@ mod tests {
         assert_eq!(
             m.handle(Input::Toggle),
             [
-                Action::Caption("recording; ctrl+alt+shift+d to stop".into()),
+                Action::Caption {
+                    title: "Recording · ctrl+alt+shift+d to stop".into(),
+                    text: "Listening…".into()
+                },
                 Action::StartRecording { max_secs: 125 },
             ]
         );
@@ -1003,7 +1158,10 @@ mod tests {
         assert_eq!(
             m.handle(Input::Toggle),
             [
-                Action::Caption("transcribing…".into()),
+                Action::Caption {
+                    title: "Transcribing…".into(),
+                    text: "…".into()
+                },
                 Action::CancelSafetyTimer,
                 Action::StopRecording(7),
             ]
@@ -1079,7 +1237,10 @@ mod tests {
             m.handle(Input::Press),
             [
                 Action::StartHoldTimer { ms: 300 },
-                Action::Caption("recording; let go of Fn to stop".into()),
+                Action::Caption {
+                    title: "Recording · let go of Fn to stop".into(),
+                    text: "Listening…".into()
+                },
                 Action::StartRecording { max_secs: 125 },
             ]
         );
@@ -1119,7 +1280,10 @@ mod tests {
             m.handle(Input::TimeUp),
             [
                 Action::Info("stopped after 120 s".into()),
-                Action::Caption("transcribing…".into()),
+                Action::Caption {
+                    title: "Transcribing…".into(),
+                    text: "…".into()
+                },
                 Action::CancelSafetyTimer,
                 Action::StopRecording(5),
             ]
@@ -1140,7 +1304,13 @@ mod tests {
         );
         assert_eq!(
             m.handle(Input::RewritePicked("Formal".into())),
-            [Action::Caption("Formal…".into()), Action::Rewrite]
+            [
+                Action::Caption {
+                    title: "".into(),
+                    text: "Formal…".into()
+                },
+                Action::Rewrite
+            ]
         );
         assert_eq!(
             m.handle(Input::RewriteAsked { has_take: true }),
@@ -1283,5 +1453,109 @@ mod tests {
             parse(Some(&long), "1234567890", p),
             Err("reply is 61 chars, far longer than the 10 sent".into())
         );
+    }
+
+    #[test]
+    fn shows_the_words_live_while_recording() {
+        let mut m = machine();
+        m.handle(Input::Press);
+        m.handle(Input::MediaPaused(false));
+        m.handle(Input::LiveReady(true));
+        assert_eq!(
+            m.handle(Input::Started(Ok(2))),
+            [
+                Action::StartSafetyTimer { ms: 120_000 },
+                Action::StartLiveTimer { ms: 600 },
+            ]
+        );
+        assert_eq!(m.handle(Input::LiveTick), [Action::Peek(2)]);
+        assert_eq!(
+            m.handle(Input::Heard(Some(" Hello there ".into()))),
+            [
+                Action::Caption {
+                    title: "Recording · let go of Fn to stop".into(),
+                    text: "Hello there".into()
+                },
+                Action::StartLiveTimer { ms: 600 },
+            ]
+        );
+        // The same words again only rearm the timer; a failed pass too.
+        assert_eq!(
+            m.handle(Input::Heard(Some("Hello there".into()))),
+            [Action::StartLiveTimer { ms: 600 }]
+        );
+        assert_eq!(
+            m.handle(Input::Heard(None)),
+            [Action::StartLiveTimer { ms: 600 }]
+        );
+        m.handle(Input::HoldTimeUp);
+        // The words stay up while the last pass runs.
+        assert_eq!(
+            m.handle(Input::Release)[0],
+            Action::Caption {
+                title: "Transcribing…".into(),
+                text: "Hello there".into()
+            }
+        );
+        // A tick or a pass that lands after the stop does nothing.
+        assert_eq!(m.handle(Input::LiveTick), []);
+        assert_eq!(m.handle(Input::Heard(Some("late".into()))), []);
+    }
+
+    #[test]
+    fn no_live_text_when_the_model_does_not_stream() {
+        let mut m = machine();
+        m.handle(Input::Toggle);
+        m.handle(Input::MediaPaused(false));
+        m.handle(Input::LiveReady(false));
+        assert_eq!(
+            m.handle(Input::Started(Ok(1))),
+            [Action::StartSafetyTimer { ms: 120_000 }]
+        );
+        assert_eq!(m.handle(Input::LiveTick), []);
+        // live_ms 0 turns it off even when the model streams.
+        let mut m = Dictation::new(Settings::from_json(r#"{"live_ms": 0}"#));
+        m.handle(Input::Toggle);
+        m.handle(Input::LiveReady(true));
+        assert_eq!(m.handle(Input::Started(Ok(1))).len(), 1);
+    }
+
+    #[test]
+    fn reads_health_and_cuts_long_text() {
+        assert!(streams(r#"{"engine": "parakeet", "streams": true}"#));
+        assert!(streams(r#"{"streams": false, "dictate": true}"#));
+        assert!(!streams(r#"{"engine": "mlxa", "streams": false}"#));
+        assert!(!streams("ok"));
+        assert_eq!(tail("short", 10), "short");
+        assert_eq!(tail("one two three four five", 10), "…four five");
+        assert_eq!(tail("ééééé ààààà", 6), "…ààààà");
+        let s = Settings::from_json(r#"{"live_check": ""}"#);
+        assert_eq!(s.live_check, None);
+    }
+
+    fn wav(extra: &[u8], data: usize) -> Vec<u8> {
+        let mut b = b"RIFF\0\0\0\0WAVE".to_vec();
+        b.extend(b"fmt \x10\0\0\0");
+        b.extend([0u8; 16]);
+        b.extend(extra);
+        b.extend(b"data\0\0\0\0");
+        b.extend(vec![1u8; data]);
+        b
+    }
+
+    #[test]
+    fn fixes_the_header_of_a_growing_wav() {
+        // ffmpeg's LIST chunk sits before the data; an odd byte is dropped.
+        let list = b"LIST\x03\0\0\0abc\0";
+        let fixed = wav_so_far(wav(list, 20_001)).unwrap();
+        let data_at = 12 + 24 + list.len();
+        assert_eq!(&fixed[data_at..data_at + 4], b"data");
+        let size = |at: usize| u32::from_le_bytes(fixed[at..at + 4].try_into().unwrap());
+        assert_eq!(size(data_at + 4), 20_000);
+        assert_eq!(size(4) as usize, fixed.len() - 8);
+        assert_eq!(fixed.len(), data_at + 8 + 20_000);
+        // Too little audio, or not a WAV.
+        assert_eq!(wav_so_far(wav(&[], 100)), None);
+        assert_eq!(wav_so_far(b"nope".to_vec()), None);
     }
 }

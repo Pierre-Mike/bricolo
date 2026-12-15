@@ -5,8 +5,14 @@
 //! switch is off). The buttons under the review bar's text rewrite the take
 //! with Claude (Clean up, Shorten, Formal, Bullets and the rest) and show
 //! the result for review again; the tile's button does the same for the
-//! last take. An optional ~/.config/bricolo/text_actions.json changes the
-//! presets.
+//! last take. The review's last button, "Type it" (⌃↩), types the take key
+//! by key instead of pasting it, for apps that refuse a paste. An optional
+//! ~/.config/bricolo/text_actions.json changes the presets.
+//!
+//! A small caption stays at the bottom of the screen for the whole take.
+//! When the speech server's model streams (its /health says so), the
+//! caption shows the words heard so far: every `live_ms` the plugin reads
+//! the recording as it grows and transcribes it.
 //!
 //! A port of the dictation.lua script. `domain.rs` holds the state machine
 //! and the ports of lib/transcript_filter.lua and lib/text_actions.lua,
@@ -39,10 +45,12 @@ wit_bindgen::generate!({
     world: "bricolo:stdlib/plugin",
 });
 
-use domain::{Action, Config, Dictation, Input, Settings};
 use bricolo::stdlib::log::{self, Level};
 use bricolo::stdlib::types::{CallError, UiEvent};
-use bricolo::stdlib::{audio, clipboard, disk, hotkey, keyboard, kv, mic, shell, speech, timer, ui};
+use bricolo::stdlib::{
+    audio, clipboard, disk, hotkey, http, keyboard, kv, mic, shell, speech, timer, ui,
+};
+use domain::{Action, Config, Dictation, Input, Settings};
 
 /// The binding ids the script got from `bricolo.hotkey.bind`, in its order.
 const CHORD_ID: &str = "h1";
@@ -52,6 +60,14 @@ const SETTLE_MS: u32 = 10;
 /// On: a take shows in the review bar at the bottom of the screen, and ↩
 /// pastes it. The tile's switch turns review off, to paste at once.
 const REVIEW_DEFAULT: bool = true;
+/// The review's last button, after the rewrite presets; the panel presses
+/// it on ⌃↩.
+const TYPE_LABEL: &str = "Type it";
+/// Where the mic writes this plugin's recordings, as the plugin sees it.
+const RECORDINGS: &str = "/data/recordings";
+/// How long the health check may take before the take goes without live
+/// text.
+const HEALTH_TIMEOUT_MS: u32 = 500;
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 static MACHINE: Mutex<Option<Dictation>> = Mutex::new(None);
@@ -60,6 +76,10 @@ static HOLD_TIMERS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// The safety stop's timer, while one runs.
 static SAFETY: Mutex<Option<u64>> = Mutex::new(None);
 static SETTLE: Mutex<Option<u64>> = Mutex::new(None);
+/// The live caption's timer, while one runs.
+static LIVE: Mutex<Option<u64>> = Mutex::new(None);
+/// The file of the recording being read live: its id and path.
+static LIVE_FILE: Mutex<Option<(u64, String)>> = Mutex::new(None);
 /// The timer that primes the mic after `init`, until it fires.
 static PRIME: Mutex<Option<u64>> = Mutex::new(None);
 /// When the last stop began, to log how long the release took to paste.
@@ -132,6 +152,7 @@ fn draw() {
         status_text: domain::tile_status(&s),
         switches: vec![
             switch("review", "Review before pasting", REVIEW_DEFAULT),
+            switch("live", "Show the words while talking", true),
             switch("pause_media", "Pause music while recording", true),
         ],
         buttons: vec![
@@ -204,6 +225,8 @@ impl Guest for Plugin {
                     Input::TimeUp
                 } else if take_if(&SETTLE, id) {
                     Input::Settled
+                } else if take_if(&LIVE, id) {
+                    Input::LiveTick
                 } else {
                     return;
                 }
@@ -224,6 +247,20 @@ impl Guest for Plugin {
                 return;
             }
             Event::Ui(UiEvent::Choice(c)) => {
+                let typed = {
+                    let pending = PENDING.lock().unwrap();
+                    match (pending.as_ref(), c.index) {
+                        (Some(p), Some(i)) if i as usize == p.cfg.presets.len() => {
+                            Some(p.take.clone())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(take) = typed {
+                    PENDING.lock().unwrap().take();
+                    type_out(&take).await;
+                    return;
+                }
                 let mut pending = PENDING.lock().unwrap();
                 let (Some(p), Some(i)) = (pending.as_mut(), c.index) else {
                     return;
@@ -336,8 +373,11 @@ async fn execute(action: Action) -> Vec<Input> {
                 let r = mic::record_start(options).await;
                 (r, begun.elapsed().as_millis())
             };
-            let (((started, open_ms), paused), ()) =
-                both(both(open, pause_media(&s)), start_sound(&s)).await;
+            let ((((started, open_ms), paused), ()), live) = both(
+                both(both(open, pause_media(&s)), start_sound(&s)),
+                live_ready(&s),
+            )
+            .await;
             log::write(
                 Level::Info,
                 &format!(
@@ -348,10 +388,13 @@ async fn execute(action: Action) -> Vec<Input> {
             // `MediaPaused` first, so a failed start knows to resume.
             return vec![
                 Input::MediaPaused(paused),
+                Input::LiveReady(live),
                 Input::Started(started.map_err(describe)),
             ];
         }
         Action::StartSafetyTimer { ms } => *SAFETY.lock().unwrap() = Some(timer::after(ms)),
+        Action::StartLiveTimer { ms } => *LIVE.lock().unwrap() = Some(timer::after(ms)),
+        Action::Peek(id) => return vec![Input::Heard(peek(id).await)],
         Action::CancelSafetyTimer => {
             if let Some(id) = SAFETY.lock().unwrap().take() {
                 timer::cancel(id);
@@ -385,8 +428,8 @@ async fn execute(action: Action) -> Vec<Input> {
             );
             return vec![Input::Transcribed(r)];
         }
-        Action::Caption(text) => {
-            if let Some(id) = show(ui::PanelKind::Caption, "", text, vec![]) {
+        Action::Caption { title, text } => {
+            if let Some(id) = show(ui::PanelKind::Caption, &title, text, vec![]) {
                 *CAPTION.lock().unwrap() = Some(id);
             }
         }
@@ -444,6 +487,78 @@ async fn prime_mic() {
     }
 }
 
+/// Whether this take shows its words live: the tile's switch is on and the
+/// speech server's model streams. A server that does not answer in time
+/// counts as one that does not stream.
+async fn live_ready(s: &Settings) -> bool {
+    if s.live_ms == 0 || !setting("live", true) {
+        return false;
+    }
+    let Some(url) = s.live_check.clone() else {
+        return true;
+    };
+    let request = http::Request {
+        method: "GET".into(),
+        url,
+        headers: vec![],
+        body: vec![],
+        timeout_ms: Some(HEALTH_TIMEOUT_MS),
+    };
+    match http::send(request).await {
+        Ok(r) if r.status == 200 => domain::streams(&String::from_utf8_lossy(&r.body)),
+        Ok(r) => {
+            log::write(
+                Level::Info,
+                &format!("dictation: no live text, health answered {}", r.status),
+            );
+            false
+        }
+        Err(e) => {
+            log::write(
+                Level::Info,
+                &format!("dictation: no live text, health: {}", describe(e)),
+            );
+            false
+        }
+    }
+}
+
+/// The path of recording `id` while it grows. The mic names its files
+/// `rec-<ms>-<id>.wav`.
+fn live_file(id: u64) -> Option<String> {
+    let mut cached = LIVE_FILE.lock().unwrap();
+    if let Some((at, path)) = cached.as_ref()
+        && *at == id
+    {
+        return Some(path.clone());
+    }
+    let suffix = format!("-{id}.wav");
+    let name = std::fs::read_dir(RECORDINGS)
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|n| n.starts_with("rec-") && n.ends_with(&suffix))?;
+    let path = format!("{RECORDINGS}/{name}");
+    *cached = Some((id, path.clone()));
+    Some(path)
+}
+
+/// Transcribes recording `id` as it is so far. `None` when there is too
+/// little audio yet or the pass failed; a failure only costs this pass.
+async fn peek(id: u64) -> Option<String> {
+    let path = live_file(id)?;
+    let bytes = domain::wav_so_far(std::fs::read(&path).ok()?)?;
+    match speech::transcribe(bytes, "wav".into()).await {
+        Ok(text) => Some(text),
+        Err(e) => {
+            log::write(
+                Level::Info,
+                &format!("dictation: live pass failed: {}", describe(e)),
+            );
+            None
+        }
+    }
+}
+
 /// Plays the start sound, if one is set. A failure is logged, never shown.
 async fn start_sound(s: &Settings) {
     let Some(path) = s.start_sound.clone() else {
@@ -492,6 +607,17 @@ async fn paste(text: &str) {
     }
 }
 
+/// Types `text` key by key, for apps that refuse a paste.
+async fn type_out(text: &str) {
+    let _ = kv::set("last_take", text);
+    if let Err(e) = keyboard::type_text(text.to_string()).await {
+        let why = describe(e);
+        log::write(Level::Warn, &format!("cannot type: {why}"));
+        let _ = clipboard::set(text.to_string()).await;
+        toast(format!("copied; cannot type it ({why})"));
+    }
+}
+
 /// Shows `text` for review when that is on, else pastes it.
 async fn deliver(text: String) {
     let _ = kv::set("last_take", &text);
@@ -514,11 +640,12 @@ async fn deliver(text: String) {
 }
 
 /// Shows `take` in the review bar, with one button per rewrite preset under
-/// the text. A button answers as a cancelled review with the text as it was
-/// left, then a choice with the preset's index.
+/// the text and "Type it" last. A button answers as a cancelled review with
+/// the text as it was left, then a choice with the button's index.
 async fn review(s: &Settings, take: String) {
     let cfg = presets(s).await;
-    let labels = cfg.presets.iter().map(|p| p.label.clone()).collect();
+    let mut labels: Vec<String> = cfg.presets.iter().map(|p| p.label.clone()).collect();
+    labels.push(TYPE_LABEL.into());
     show(ui::PanelKind::Review, "Dictation", take.clone(), labels);
     *PENDING.lock().unwrap() = Some(Pending {
         take,

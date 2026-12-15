@@ -78,8 +78,13 @@ function review(panel) {
   const actions = panel.choices.length
     ? h("div", { class: "actions" }, panel.choices.map((label, i) => h("button", { onclick: () => choose(i) }, label)))
     : null;
+  // ⌃↩ presses the last button, such as dictation's "Type it".
+  const last = panel.choices.length - 1;
   text.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && e.ctrlKey && last >= 0) {
+      e.preventDefault();
+      choose(last);
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       done(true);
     } else if (e.key === "Escape") {
@@ -98,7 +103,12 @@ function review(panel) {
     h(
       "div",
       { class: "foot" },
-      hints([["↩", "send"], ["⇧↩", "new line"], ["esc", "cancel"]]),
+      hints([
+        ["↩", "send"],
+        ...(last >= 0 ? [["⌃↩", panel.choices[last].toLowerCase()]] : []),
+        ["⇧↩", "new line"],
+        ["esc", "cancel"],
+      ]),
       h(
         "div",
         { class: "buttons" },
