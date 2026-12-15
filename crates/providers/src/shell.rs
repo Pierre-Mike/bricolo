@@ -10,6 +10,7 @@
 
 use std::path::{Component, Path};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -193,8 +194,10 @@ impl ShellProvider for LocalShell {
         let mut child = cmd
             .spawn()
             .map_err(|e| CallError::Failed(format!("cannot start {program}: {e}")))?;
-        let stdout = tokio::spawn(read_capped(child.stdout.take()));
-        let stderr = tokio::spawn(read_capped(child.stderr.take()));
+        let out_sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let err_sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stdout = tokio::spawn(read_capped(child.stdout.take(), out_sink.clone()));
+        let stderr = tokio::spawn(read_capped(child.stderr.take(), err_sink.clone()));
         let status = match tokio::time::timeout(self.timeout, child.wait()).await {
             Ok(status) => status.map_err(CallError::failed)?,
             Err(_) => {
@@ -203,29 +206,51 @@ impl ShellProvider for LocalShell {
                 return Err(CallError::Timeout);
             }
         };
+        // The program is gone, so what it wrote is already in the pipes. A
+        // child it left running (`daemon &`) can hold them open for good, so
+        // wait only a moment for the end of the stream, then keep what came.
+        for reader in [stdout, stderr] {
+            let _ = drain(reader).await;
+        }
         Ok(Output {
             code: status.code(),
-            stdout: stdout.await.unwrap_or_default(),
-            stderr: stderr.await.unwrap_or_default(),
+            stdout: text(&out_sink),
+            stderr: text(&err_sink),
         })
     }
 }
 
-/// Reads everything, keeping the first [`OUTPUT_CAP`] bytes as text.
-async fn read_capped(pipe: Option<impl AsyncRead + Unpin>) -> String {
+/// How long `run` waits for the output pipes to close after the program
+/// exits. A background child that inherited them would hold them forever.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
+
+async fn drain(mut reader: tokio::task::JoinHandle<()>) -> bool {
+    let done = tokio::time::timeout(PIPE_GRACE, &mut reader).await.is_ok();
+    if !done {
+        reader.abort();
+    }
+    done
+}
+
+fn text(sink: &std::sync::Mutex<Vec<u8>>) -> String {
+    String::from_utf8_lossy(&sink.lock().unwrap()).into_owned()
+}
+
+/// Reads until the pipe closes, keeping the first [`OUTPUT_CAP`] bytes in
+/// `sink` as they arrive, so a reader that is stopped early loses nothing.
+async fn read_capped(pipe: Option<impl AsyncRead + Unpin>, sink: Arc<std::sync::Mutex<Vec<u8>>>) {
     let Some(mut pipe) = pipe else {
-        return String::new();
+        return;
     };
-    let mut kept = Vec::new();
     let mut buf = [0u8; 8192];
     while let Ok(n) = pipe.read(&mut buf).await {
         if n == 0 {
             break;
         }
+        let mut kept = sink.lock().unwrap();
         let room = OUTPUT_CAP.saturating_sub(kept.len());
         kept.extend_from_slice(&buf[..n.min(room)]);
     }
-    String::from_utf8_lossy(&kept).into_owned()
 }
 
 #[cfg(all(test, unix))]
@@ -371,5 +396,28 @@ mod tests {
             .run(&c, "/bin/sleep".into(), strings(&["5"]), vec![])
             .await;
         assert_eq!(r, Err(CallError::Timeout));
+    }
+
+    /// A program that backgrounds a long-lived child, like a plugin starting
+    /// a daemon with `cd dir && nohup daemon &`, leaves that child holding
+    /// the output pipes. `run` must return when the program exits, not when
+    /// the pipes close.
+    #[tokio::test]
+    async fn a_background_child_holding_the_pipes_does_not_hang_run() {
+        let c = caller(&["/bin/sh"], &[]);
+        let r = tokio::time::timeout(
+            Duration::from_secs(4),
+            LocalShell::default().run(
+                &c,
+                "/bin/sh".into(),
+                strings(&["-c", "echo started; cd / && sleep 8 &"]),
+                vec![],
+            ),
+        )
+        .await
+        .expect("run waited for the background child's pipes");
+        let out = r.unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, "started\n");
     }
 }
