@@ -332,7 +332,21 @@ impl Runtime {
             error: None,
             restarts: 0,
         }));
-        let running = match self.try_start(&spec, &info).await {
+        // A plugin's `init` runs here, and `load_all` starts plugins one at a
+        // time under the slots lock, which `status` also needs. One that
+        // never returns must not keep the node from finishing its start.
+        let started = tokio::time::timeout(START_TIMEOUT, self.try_start(&spec, &info))
+            .await
+            .unwrap_or_else(|_| {
+                tracing::error!(plugin = %name, "init ran past {} s; giving up on it", START_TIMEOUT.as_secs());
+                self.senders.lock().unwrap().remove(&name);
+                self.env.providers.release(&name);
+                Err(format!(
+                    "did not finish starting within {} s",
+                    START_TIMEOUT.as_secs()
+                ))
+            });
+        let running = match started {
             Ok(running) => Some(running),
             Err(reason) => {
                 let mut i = info.lock().unwrap();
@@ -644,6 +658,9 @@ async fn apply_changes(runtime: Weak<Runtime>, mut rx: mpsc::UnboundedReceiver<S
         }
     }
 }
+
+/// The longest a plugin may take to start before the node gives up on it.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn refused(name: &str, version: String, reason: String) -> Slot {
     Slot {
