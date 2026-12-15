@@ -2,10 +2,11 @@
 //! to start recording and again to stop. The take is transcribed by the
 //! speech server, cleaned, shown in the review bar at the bottom of the
 //! screen, and pasted at the cursor on ↩ (at once when the tile's review
-//! switch is off). The
-//! tile rewrites the last take with Claude (Clean up, Improve, Formal,
-//! Bullets and the rest), with an optional
-//! ~/.config/bricolo/text_actions.json for presets.
+//! switch is off). The buttons under the review bar's text rewrite the take
+//! with Claude (Clean up, Shorten, Formal, Bullets and the rest) and show
+//! the result for review again; the tile's button does the same for the
+//! last take. An optional ~/.config/bricolo/text_actions.json changes the
+//! presets.
 //!
 //! A port of the dictation.lua script. `domain.rs` holds the state machine
 //! and the ports of lib/transcript_filter.lua and lib/text_actions.lua,
@@ -67,7 +68,8 @@ static STOPPED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 const START_SOUND_VOLUME: u8 = 40;
 /// The caption's panel id while recording, transcribing or rewriting.
 static CAPTION: Mutex<Option<String>> = Mutex::new(None);
-/// The rewrite choice list's take and presets, and the pick.
+/// The take the review bar or the rewrite choice list shows, the presets
+/// offered with it, and the pick.
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
 struct Pending {
@@ -236,6 +238,12 @@ impl Guest for Plugin {
                 if let Some(text) = domain::accepted(r.accepted, &r.text) {
                     let _ = kv::set("last_take", text);
                     paste(text).await;
+                } else if let Some(text) = domain::left(r.accepted, &r.text)
+                    && let Some(p) = PENDING.lock().unwrap().as_mut()
+                {
+                    // A rewrite button closed the review, and its choice
+                    // comes next: rewrite the text as the user left it.
+                    p.take = text.to_string();
                 }
                 return;
             }
@@ -389,6 +397,14 @@ async fn execute(action: Action) -> Vec<Input> {
         Action::Deliver(text) => deliver(text).await,
         Action::ShowRewriteChoices => show_rewrite_choices(&s).await,
         Action::Rewrite => return vec![Input::Rewritten(rewrite().await)],
+        Action::ShowTakeAgain => {
+            let take = PENDING.lock().unwrap().as_ref().map(|p| p.take.clone());
+            if let Some(take) = take
+                && setting("review", REVIEW_DEFAULT)
+            {
+                review(&s, take).await;
+            }
+        }
         Action::Settle => *SETTLE.lock().unwrap() = Some(timer::after(SETTLE_MS)),
     }
     vec![]
@@ -494,7 +510,21 @@ async fn deliver(text: String) {
         }
         return;
     }
-    show(ui::PanelKind::Review, "Dictation", text, vec![]);
+    review(&settings(), text).await;
+}
+
+/// Shows `take` in the review bar, with one button per rewrite preset under
+/// the text. A button answers as a cancelled review with the text as it was
+/// left, then a choice with the preset's index.
+async fn review(s: &Settings, take: String) {
+    let cfg = presets(s).await;
+    let labels = cfg.presets.iter().map(|p| p.label.clone()).collect();
+    show(ui::PanelKind::Review, "Dictation", take.clone(), labels);
+    *PENDING.lock().unwrap() = Some(Pending {
+        take,
+        cfg,
+        picked: 0,
+    });
 }
 
 /// The presets file merged over the built-ins. A missing or unreadable

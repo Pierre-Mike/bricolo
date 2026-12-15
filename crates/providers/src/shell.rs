@@ -1,8 +1,10 @@
 //! `shell`: runs a program from the plugin's `[shell] allow` list and
 //! returns its exit code and output. No shell is involved: the program is
 //! started directly with the given arguments. The child gets a clean
-//! environment: `HOME`, a fixed `PATH`, and the variables the plugin passes,
-//! each of which must be listed under `[shell] env`. On Windows, where
+//! environment: `HOME`, `USER` and `LOGNAME`, a fixed `PATH`, and the
+//! variables the plugin passes, each of which must be listed under
+//! `[shell] env`. Programs that keep a sign-in in the macOS Keychain, like
+//! `claude`, look it up by `USER`. On Windows, where
 //! programs need more of the system's variables to start, the node passes
 //! the ones in [`HOST_ENV`] and a `PATH` of the system folders.
 
@@ -25,7 +27,7 @@ const PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sb
 
 /// Variables the node sets for every child. A plugin may not override them.
 #[cfg(not(windows))]
-pub const HOST_ENV: &[&str] = &["HOME", "PATH"];
+pub const HOST_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "PATH"];
 /// Variables the node sets for every child. A plugin may not override them.
 #[cfg(windows)]
 pub const HOST_ENV: &[&str] = &[
@@ -172,8 +174,10 @@ impl ShellProvider for LocalShell {
         #[cfg(not(windows))]
         {
             cmd.env("PATH", PATH);
-            if let Some(home) = std::env::var_os("HOME") {
-                cmd.env("HOME", home);
+            for name in HOST_ENV.iter().filter(|n| **n != "PATH") {
+                if let Some(value) = std::env::var_os(name) {
+                    cmd.env(name, value);
+                }
             }
         }
         #[cfg(windows)]
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn child_sees_only_home_path_and_listed_variables() {
+    async fn child_sees_only_the_host_variables_and_listed_ones() {
         let c = caller(&["/usr/bin/env"], &["GREETING"]);
         let out = LocalShell::default()
             .run(
@@ -329,7 +333,15 @@ mod tests {
             .filter_map(|l| l.split_once('=').map(|(k, _)| k))
             .collect();
         names.sort();
-        assert_eq!(names, ["GREETING", "HOME", "PATH"], "{}", out.stdout);
+        // The node's own USER and LOGNAME pass through when it has them.
+        let mut want = vec!["GREETING", "PATH"];
+        want.extend(
+            ["HOME", "USER", "LOGNAME"]
+                .into_iter()
+                .filter(|n| std::env::var_os(n).is_some()),
+        );
+        want.sort();
+        assert_eq!(names, want, "{}", out.stdout);
         assert!(out.stdout.contains("GREETING=hello"));
     }
 

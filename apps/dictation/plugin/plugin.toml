@@ -1,6 +1,6 @@
 name = "dictation"
 version = "0.1.0"
-description = "Hold Fn or press a chord to dictate; the take is cleaned, reviewed and pasted, and the tile rewrites it with Claude."
+description = "Hold Fn or press a chord to dictate; the take is cleaned and shown for review, with buttons that rewrite it with Claude, then pasted."
 # Standard library interfaces the component imports. `bricolo check` fails if
 # the component imports one that is not listed here.
 imports = ["log", "kv", "timer", "hotkey", "mic", "speech", "clipboard", "keyboard", "ui", "shell", "disk", "audio"]

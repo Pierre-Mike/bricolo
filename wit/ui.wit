@@ -71,7 +71,11 @@ interface ui {
     choice-list,
     /// A short message that hides itself, after 4 s unless `timeout-ms`.
     toast,
-    /// Editable text to accept or cancel. Delivers `ui(review(..))`.
+    /// Editable text to accept or cancel. Delivers `ui(review(..))`. With
+    /// `choices`, each is a button under the text, such as a rewrite to run
+    /// on it. Pressing one closes the panel and delivers `ui(review(..))`
+    /// with `accepted` false and the text as it was left, then
+    /// `ui(choice(..))` with this panel's id and the button's index.
     review,
   }
 
@@ -80,7 +84,8 @@ interface ui {
     title: string,
     /// The caption, the toast, or the text to review.
     text: string,
-    /// The entries of a choice list; empty for the other kinds.
+    /// The entries of a choice list, or the buttons of a review; empty for
+    /// the other kinds.
     choices: list<string>,
     /// Hide after this many milliseconds.
     timeout-ms: option<u32>,

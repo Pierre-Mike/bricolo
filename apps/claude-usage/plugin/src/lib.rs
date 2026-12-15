@@ -30,36 +30,106 @@ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
 struct Plugin;
 
-/// The access token from the first "Claude Code-credentials" item. With
-/// several items of that name, `security` may return an old one: delete
-/// the stale ones in Keychain Access.
-async fn token() -> Result<String, String> {
-    let args = [
-        "find-generic-password",
-        "-s",
-        "Claude Code-credentials",
-        "-w",
-    ]
-    .iter()
-    .map(|a| a.to_string())
-    .collect();
-    let out = shell::run("/usr/bin/security".into(), args, vec![])
+/// Where Claude Code trades a refresh token for a new access token.
+const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+
+async fn security(args: Vec<String>) -> Result<shell::Output, String> {
+    shell::run("/usr/bin/security".into(), args, vec![])
         .await
-        .map_err(|e| format!("security: {e:?}"))?;
+        .map_err(|e| format!("security: {e:?}"))
+}
+
+/// The JSON in the first "Claude Code-credentials" item. With several
+/// items of that name, `security` may return an old one: delete the stale
+/// ones in Keychain Access.
+async fn read_item() -> Result<String, String> {
+    let args = ["find-generic-password", "-s", domain::SERVICE, "-w"];
+    let out = security(args.iter().map(|a| a.to_string()).collect()).await?;
     if out.code != Some(0) {
         return Err("no Claude Code sign-in in the Keychain".into());
     }
-    if let Some(at) = domain::expires_at(&out.stdout) {
+    Ok(out.stdout)
+}
+
+/// The access token, refreshed first when it has run out. Claude Code
+/// refreshes its own token only while it runs, so a node left alone
+/// overnight finds the one in the Keychain expired.
+async fn token() -> Result<String, String> {
+    let mut item = read_item().await?;
+    if let Some(at) = domain::expires_at(&item) {
         let left = at - now();
         log::write(
             Level::Debug,
             &format!("Keychain token expires {}", domain::until(left)),
         );
         if left <= 0 {
-            return Err("the Keychain sign-in expired; run Claude Code once to refresh it".into());
+            item = refresh(&item).await.map_err(|e| {
+                format!("the Keychain sign-in expired and could not be refreshed ({e}); run Claude Code once")
+            })?;
         }
     }
-    domain::token(&out.stdout).ok_or_else(|| "the Keychain item has no access token".into())
+    domain::token(&item).ok_or_else(|| "the Keychain item has no access token".into())
+}
+
+/// Refreshes the sign-in the way Claude Code does and saves it back to
+/// the Keychain, so Claude Code picks up the new refresh token: the old
+/// one stops working once used. Only called on an expired token, when no
+/// running Claude Code is keeping it fresh.
+async fn refresh(item: &str) -> Result<String, String> {
+    let body = domain::refresh_request(item).ok_or("the Keychain item has no refresh token")?;
+    let req = http::Request {
+        method: "POST".into(),
+        url: TOKEN_URL.into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: body.into_bytes(),
+        timeout_ms: Some(15_000),
+    };
+    let res = http::send(req).await.map_err(|e| format!("{e:?}"))?;
+    if res.status != 200 {
+        // Error answers carry no token, so the start of one is safe to log.
+        let short: String = String::from_utf8_lossy(&res.body)
+            .chars()
+            .take(300)
+            .collect();
+        log::write(
+            Level::Warn,
+            &format!("token refresh answered {}: {short}", res.status),
+        );
+        return Err(format!("HTTP {}", res.status));
+    }
+    let fresh = domain::refreshed(item, &String::from_utf8_lossy(&res.body), now() * 1000)?;
+
+    // Claude Code may have refreshed while we asked. Its item wins then,
+    // and ours is dropped rather than written over it.
+    let current = read_item().await?;
+    if domain::token(&current) != domain::token(item) {
+        log::write(
+            Level::Info,
+            "Claude Code refreshed the sign-in first; using its token",
+        );
+        return Ok(current);
+    }
+    let args = ["find-generic-password", "-s", domain::SERVICE];
+    let attrs = security(args.iter().map(|a| a.to_string()).collect()).await?;
+    let account = domain::account(&attrs.stdout).ok_or("the Keychain item has no account")?;
+    let out = security(domain::keychain_write(&account, &fresh)).await?;
+    let saved = out.code == Some(0)
+        && domain::token(&read_item().await.unwrap_or_default()) == domain::token(&fresh);
+    if saved {
+        log::write(
+            Level::Info,
+            "refreshed the Claude Code sign-in in the Keychain",
+        );
+    } else {
+        log::write(
+            Level::Error,
+            &format!(
+                "refreshed the sign-in but could not save it to the Keychain ({}); Claude Code will ask you to sign in again",
+                out.stderr.trim()
+            ),
+        );
+    }
+    Ok(fresh)
 }
 
 async fn fetch() -> Result<domain::Usage, String> {

@@ -115,7 +115,7 @@ pub struct Panel {
     pub title: String,
     /// The caption, the toast, or the text to review.
     pub text: String,
-    /// The entries of a choice list.
+    /// The entries of a choice list, or the buttons under a review's text.
     pub choices: Vec<String>,
     /// Hide after this long. Toasts default to [`TOAST_MS`].
     pub timeout_ms: Option<u32>,
@@ -185,10 +185,15 @@ pub enum UiAction {
         panel: String,
         index: Option<u32>,
     },
+    /// `choice` is the button pressed under the text, by its index in the
+    /// panel's choices. It reaches the owner as a cancelled review with the
+    /// text as it was left, then a choice.
     Review {
         panel: String,
         accepted: bool,
         text: String,
+        #[serde(default)]
+        choice: Option<u32>,
     },
 }
 
@@ -498,14 +503,36 @@ impl UiProvider for LocalUi {
                 panel,
                 accepted,
                 text,
+                choice,
             } => {
                 let shown = self.take_panel(&panel, PanelKind::Review)?;
-                (
-                    shown.owner,
-                    UiEvent::Review {
+                let Some(i) = choice else {
+                    let event = UiEvent::Review {
                         panel,
                         accepted,
                         text,
+                    };
+                    self.bump();
+                    (self.sink)(&shown.owner, ProviderEvent::Ui(event));
+                    return Ok(());
+                };
+                if i as usize >= shown.panel.choices.len() {
+                    self.state.lock().unwrap().panels.push(shown);
+                    return Err(CallError::Failed(format!("no choice {i}")));
+                }
+                // The text first, so the owner has it when the choice comes.
+                let left = UiEvent::Review {
+                    panel: panel.clone(),
+                    accepted: false,
+                    text,
+                };
+                self.bump();
+                (self.sink)(&shown.owner, ProviderEvent::Ui(left));
+                (
+                    shown.owner,
+                    UiEvent::Choice {
+                        panel,
+                        index: Some(i),
                     },
                 )
             }
@@ -799,6 +826,7 @@ mod tests {
             panel: review.clone(),
             accepted: true,
             text: "edited".into(),
+            choice: None,
         })
         .unwrap();
         // A second answer finds no panel.
@@ -806,7 +834,8 @@ mod tests {
             ui.act(UiAction::Review {
                 panel: review.clone(),
                 accepted: false,
-                text: String::new()
+                text: String::new(),
+                choice: None,
             })
             .is_err()
         );
@@ -824,6 +853,46 @@ mod tests {
                 panel: review,
                 accepted: true,
                 text: "edited".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_button_sends_the_text_then_the_choice() {
+        let (ui, seen) = ui();
+        let caller = Caller::new("p");
+        let mut review = panel(PanelKind::Review, "draft");
+        review.choices = vec!["Shorten".into(), "Formal".into()];
+        let id = ui.show_panel(&caller, review).unwrap();
+        let press = |choice| UiAction::Review {
+            panel: id.clone(),
+            accepted: false,
+            text: "edited".into(),
+            choice: Some(choice),
+        };
+        assert!(ui.act(press(2)).is_err());
+        assert_eq!(
+            ui.snapshot().panels.len(),
+            1,
+            "a bad index keeps the review"
+        );
+        ui.act(press(1)).unwrap();
+        assert!(ui.snapshot().panels.is_empty());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].1,
+            ProviderEvent::Ui(UiEvent::Review {
+                panel: id.clone(),
+                accepted: false,
+                text: "edited".into()
+            })
+        );
+        assert_eq!(
+            seen[1].1,
+            ProviderEvent::Ui(UiEvent::Choice {
+                panel: id.clone(),
+                index: Some(1)
             })
         );
     }

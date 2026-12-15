@@ -40,6 +40,127 @@ pub fn expires_at(keychain: &str) -> Option<i64> {
     v["claudeAiOauth"]["expiresAt"].as_i64().map(|ms| ms / 1000)
 }
 
+/// The Keychain item Claude Code keeps its sign-in in.
+pub const SERVICE: &str = "Claude Code-credentials";
+
+/// Claude Code's OAuth client, the one its sign-in belongs to.
+const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+
+/// The scopes Claude Code asks for when the item lists none.
+const SCOPES: &str =
+    "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
+
+/// The JSON body that trades the item's refresh token for a new access
+/// token, the request Claude Code sends when its token runs out. None
+/// when the item has no refresh token.
+pub fn refresh_request(keychain: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(keychain.trim()).ok()?;
+    let o = &v["claudeAiOauth"];
+    let refresh = o["refreshToken"].as_str().filter(|t| !t.is_empty())?;
+    let scope = o["scopes"]
+        .as_array()
+        .map(|s| {
+            s.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| SCOPES.to_string());
+    Some(
+        serde_json::json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLIENT_ID,
+            "scope": scope,
+        })
+        .to_string(),
+    )
+}
+
+/// The Keychain item with the token endpoint's answer folded in: the new
+/// access token, the new refresh token (the old one stops working), and
+/// their expiry in milliseconds from `now_ms`. Every other key is kept.
+pub fn refreshed(keychain: &str, answer: &str, now_ms: i64) -> Result<String, String> {
+    let mut v: Value =
+        serde_json::from_str(keychain.trim()).map_err(|_| "the Keychain item is not JSON")?;
+    let a: Value =
+        serde_json::from_str(answer).map_err(|_| "the token endpoint did not answer JSON")?;
+    let access = a["access_token"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .ok_or("the token endpoint gave no access token")?;
+    let expires_in = a["expires_in"]
+        .as_i64()
+        .ok_or("the token endpoint gave no expiry")?;
+    let o = v
+        .get_mut("claudeAiOauth")
+        .and_then(Value::as_object_mut)
+        .ok_or("the Keychain item has no claudeAiOauth")?;
+    o.insert("accessToken".into(), access.into());
+    o.insert("expiresAt".into(), (now_ms + expires_in * 1000).into());
+    if let Some(r) = a["refresh_token"].as_str().filter(|t| !t.is_empty()) {
+        o.insert("refreshToken".into(), r.into());
+    }
+    if let Some(s) = a["refresh_token_expires_in"].as_i64() {
+        o.insert("refreshTokenExpiresAt".into(), (now_ms + s * 1000).into());
+    }
+    if let Some(s) = a["scope"].as_str() {
+        let scopes: Vec<Value> = s
+            .split(' ')
+            .filter(|s| !s.is_empty())
+            .map(Value::from)
+            .collect();
+        if !scopes.is_empty() {
+            o.insert("scopes".into(), scopes.into());
+        }
+    }
+    Ok(v.to_string())
+}
+
+/// The account of the Keychain item, from the attributes
+/// `security find-generic-password` prints: `"acct"<blob>="me"`.
+pub fn account(attributes: &str) -> Option<String> {
+    let line = attributes
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"acct\"<blob>="))?;
+    let value = line.split_once("<blob>=")?.1.trim();
+    let name = value.strip_prefix('"')?.strip_suffix('"')?;
+    (!name.is_empty() && !name.contains(['"', '\\'])).then(|| name.to_string())
+}
+
+/// The `security` arguments that write `json` to the item, as Claude Code
+/// writes an item this size: hex with `-X`, non-ASCII as `\uXXXX`. The
+/// item also holds MCP sign-ins and runs past the `security -i` line
+/// limit, so Claude Code passes it in argv too.
+pub fn keychain_write(account: &str, json: &str) -> Vec<String> {
+    let mut ascii = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            ascii.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for u in c.encode_utf16(&mut units) {
+                ascii.push_str(&format!("\\u{u:04x}"));
+            }
+        }
+    }
+    let hex: String = ascii.bytes().map(|b| format!("{b:02x}")).collect();
+    [
+        "add-generic-password",
+        "-U",
+        "-a",
+        account,
+        "-s",
+        SERVICE,
+        "-X",
+        &hex,
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect()
+}
+
 /// One rate-limit window: percent used and when it resets, in Unix seconds.
 /// `resets_at` is none while the window has not started.
 #[derive(Clone, Debug, PartialEq)]
@@ -200,6 +321,75 @@ mod tests {
         let k = r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":9000}}"#;
         assert_eq!(expires_at(k), Some(9));
         assert_eq!(expires_at("{}"), None);
+    }
+
+    const ITEM: &str = r#"{"mcpOAuth":{"a":1},"claudeAiOauth":{"accessToken":"old","refreshToken":"r1","expiresAt":1000,"scopes":["user:profile","user:inference"],"subscriptionType":"max"}}"#;
+
+    #[test]
+    fn asks_for_a_refresh_with_the_item_scopes() {
+        let body: Value = serde_json::from_str(&refresh_request(ITEM).unwrap()).unwrap();
+        assert_eq!(body["grant_type"], "refresh_token");
+        assert_eq!(body["refresh_token"], "r1");
+        assert_eq!(body["client_id"], CLIENT_ID);
+        assert_eq!(body["scope"], "user:profile user:inference");
+        let bare = r#"{"claudeAiOauth":{"refreshToken":"r"}}"#;
+        let body: Value = serde_json::from_str(&refresh_request(bare).unwrap()).unwrap();
+        assert_eq!(body["scope"], SCOPES);
+        assert_eq!(
+            refresh_request(r#"{"claudeAiOauth":{"accessToken":"t"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn folds_the_answer_into_the_item() {
+        let answer = r#"{"access_token":"new","refresh_token":"r2","expires_in":28800,"refresh_token_expires_in":100,"scope":"user:profile user:inference"}"#;
+        let v: Value = serde_json::from_str(&refreshed(ITEM, answer, 5_000).unwrap()).unwrap();
+        let o = &v["claudeAiOauth"];
+        assert_eq!(o["accessToken"], "new");
+        assert_eq!(o["refreshToken"], "r2");
+        assert_eq!(o["expiresAt"], 5_000 + 28_800_000);
+        assert_eq!(o["refreshTokenExpiresAt"], 105_000);
+        assert_eq!(o["subscriptionType"], "max");
+        assert_eq!(v["mcpOAuth"]["a"], 1);
+    }
+
+    #[test]
+    fn keeps_the_refresh_token_when_none_comes_back() {
+        let answer = r#"{"access_token":"new","expires_in":60}"#;
+        let v: Value = serde_json::from_str(&refreshed(ITEM, answer, 0).unwrap()).unwrap();
+        assert_eq!(v["claudeAiOauth"]["refreshToken"], "r1");
+        assert!(refreshed(ITEM, r#"{"error":"invalid_grant"}"#, 0).is_err());
+    }
+
+    #[test]
+    fn reads_the_account() {
+        let attrs = "keychain: \"/Users/me/Library/Keychains/login.keychain-db\"\nattributes:\n    \"acct\"<blob>=\"me\"\n    \"svce\"<blob>=\"Claude Code-credentials\"\n";
+        assert_eq!(account(attrs).as_deref(), Some("me"));
+        assert_eq!(account("    \"acct\"<blob>=<NULL>\n"), None);
+        assert_eq!(account("    \"acct\"<blob>=\"a\\\"b\"\n"), None);
+    }
+
+    #[test]
+    fn writes_hex_with_non_ascii_escaped() {
+        let args = keychain_write("me", "{\"n\":\"é\"}");
+        let hex: String = "{\"n\":\"\\u00e9\"}"
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "add-generic-password",
+                "-U",
+                "-a",
+                "me",
+                "-s",
+                "Claude Code-credentials",
+                "-X",
+                &hex
+            ]
+        );
     }
 
     #[test]

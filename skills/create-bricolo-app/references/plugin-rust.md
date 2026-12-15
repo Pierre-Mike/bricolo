@@ -101,7 +101,7 @@ wasm = "target/wasm32-wasip2/release/clip_tool.wasm"     # the build output; bri
 
 [shell]                     # only with "shell" in imports
 allow = ["/usr/bin/say"]    # exact absolute paths, no shell, no `..`
-env = ["VOICE"]             # variables run() may set; not HOME or PATH
+env = ["VOICE"]             # variables run() may set; not HOME, USER, LOGNAME or PATH
 
 [http]                      # only with "http" in imports
 allow = ["api.example.com:443", "127.0.0.1:8765"]   # lowercase host:port; redirects are not followed
