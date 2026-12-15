@@ -13,7 +13,7 @@ An app is a plugin or a script, not both. A sidecar that several apps use, or th
 
 ## What is here
 
-Every app is a plugin.
+Every app is a plugin, except `rex`, which is a script.
 
 | App | Sidecar |
 |---|---|
@@ -29,6 +29,7 @@ Every app is a plugin.
 | noseguard | `noseguard` (8802) |
 | ovis-ocr | `ovis-ocr` (8797) |
 | password-typer | `touch-id` (8804) |
+| rex | `rex` (8800), which calls the Rex app's `rex` command |
 | tailscale-funnel | `tailscale-funnel` (8795) |
 | tts | `shared/sidecars/pocket-tts`, through `[tts]` |
 | voice-agent | `shared/sidecars/pocket-tts` as `pocket-en` (8791), and 8792, which no `node.toml` entry runs |
