@@ -319,5 +319,53 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(e.exception.code, 404)
 
 
+class EnsureOverlayTest(unittest.TestCase):
+    """The overlay binary is not in git: the server builds it when missing."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "overlay")
+        self.calls = []
+
+    def run_fake(self, make=True, code=0):
+        def run(argv, **kwargs):
+            self.calls.append(argv)
+            if make:
+                with open(self.path, "w") as f:
+                    f.write("#!/bin/sh\n")
+                os.chmod(self.path, 0o755)
+            return subprocess.CompletedProcess(argv, code, "", "boom" if code else "")
+        return run
+
+    def write_source(self):
+        with open(self.path + ".swift", "w") as f:
+            f.write("// src\n")
+
+    def test_builds_when_missing(self):
+        self.write_source()
+        ok = server.ensure_overlay(run=self.run_fake(), path=self.path, swiftc="swiftc")
+        self.assertTrue(ok)
+        self.assertEqual(self.calls, [["swiftc", "-O", self.path + ".swift", "-o", self.path]])
+
+    def test_skips_build_when_fresh(self):
+        self.write_source()
+        self.run_fake()([])
+        self.calls.clear()
+        later = time.time() + 10
+        os.utime(self.path, (later, later))
+        self.assertTrue(server.ensure_overlay(run=self.run_fake(), path=self.path))
+        self.assertEqual(self.calls, [])
+
+    def test_failed_build_means_no_flash(self):
+        self.write_source()
+        ok = server.ensure_overlay(run=self.run_fake(make=False, code=1), path=self.path)
+        self.assertFalse(ok)
+
+    def test_no_source_no_binary(self):
+        self.assertFalse(server.ensure_overlay(run=self.run_fake(), path=self.path))
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

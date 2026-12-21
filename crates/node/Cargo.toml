@@ -31,7 +31,7 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# getuid, for launchctl's gui/<uid> domain.
+# getuid, for launchctl's gui/<uid> domain, and the open-file limit.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

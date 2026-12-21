@@ -887,6 +887,11 @@ pub enum Ended {
 /// disposes every script and plugin, stops the sidecars and closes the mesh.
 pub async fn run_node(paths: Paths, desktop: Option<Desktop>) -> Result<Ended> {
     let _guard = crate::logs::init(&paths)?;
+    #[cfg(unix)]
+    match crate::open_files::raise_limit() {
+        Ok(limit) => tracing::info!(limit, "open-file limit"),
+        Err(error) => tracing::warn!(%error, "cannot raise the open-file limit"),
+    }
     for dir in [paths.plugins_dir(), paths.scripts_dir(), paths.data.clone()] {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;

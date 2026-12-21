@@ -123,6 +123,31 @@ def parse_event(line):
     return event if event in EVENTS else None
 
 
+def ensure_overlay(run=subprocess.run, path=None, swiftc=None):
+    """True when the overlay binary is there to flash the screen. The binary
+    is not in git, so build it from overlay.swift with swiftc when it's
+    missing or older than its source. Without it a touch only rings."""
+    path = path or OVERLAY
+    source = path + ".swift"
+    fresh = os.access(path, os.X_OK) and (
+        not os.path.exists(source) or os.path.getmtime(path) >= os.path.getmtime(source))
+    if fresh:
+        return True
+    swiftc = swiftc or shutil.which("swiftc") or "/usr/bin/swiftc"
+    if not os.path.exists(source):
+        sys.stderr.write(f"noseguard: no overlay at {path} and no {source} to build it\n")
+        return False
+    sys.stderr.write(f"noseguard: building the overlay from {source}\n")
+    try:
+        r = run([swiftc, "-O", source, "-o", path], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        sys.stderr.write(f"noseguard: overlay build failed: {e}\n")
+        return os.access(path, os.X_OK)
+    if r.returncode != 0:
+        sys.stderr.write(f"noseguard: overlay build failed: {r.stderr.strip()}\n")
+    return os.access(path, os.X_OK)
+
+
 def effects(overlay_ok):
     """What a touch sets off, as (delay in seconds, argv): the flash when the
     overlay binary exists, and the alarm twice."""
@@ -338,7 +363,8 @@ def main():
     # The node stops a sidecar with SIGTERM; stop the daemon on the way out
     # so the camera light never outlives the server.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    guard.overlay_ok = ensure_overlay()
+    server =ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"noseguard listening on http://{HOST}:{PORT}", flush=True)
     try:
         server.serve_forever()

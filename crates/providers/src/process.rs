@@ -138,8 +138,11 @@ impl<B: ProcessBackend> ProcessProvider for Processes<B> {
     }
 }
 
-/// The process table through `sysinfo`. CPU use needs two samples; the
-/// first list after a quiet second waits 250 ms for the second.
+/// The process table through `sysinfo`. CPU use is the share since the
+/// previous refresh. A list 250 ms to 3 s after the last one uses that
+/// span, so a caller polling every second gets each whole second, as
+/// Activity Monitor does; after a longer or shorter gap it waits 250 ms
+/// for a second sample.
 #[derive(Default)]
 pub struct SysinfoBackend {
     /// Made on the first call.
@@ -189,12 +192,12 @@ impl ProcessBackend for SysinfoBackend {
                 users,
                 last,
             } = t;
-            let stale = last.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+            let sample = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250));
+            let fresh =
+                last.is_some_and(|t| (sample..=Duration::from_secs(3)).contains(&t.elapsed()));
             Self::refresh(system);
-            if stale {
-                std::thread::sleep(
-                    sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)),
-                );
+            if !fresh {
+                std::thread::sleep(sample);
                 Self::refresh(system);
             }
             *last = Some(Instant::now());

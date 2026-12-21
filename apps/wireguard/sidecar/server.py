@@ -3,7 +3,8 @@
 
     GET  /health    {"ready": true}
     GET  /status    wanted, state (up|down|connecting|failed), server, routes,
-                    since, ping_ms, ms_ok, ms_ms, error
+                    since, ping_ms, ms_ok, ms_ms, error,
+                    avg_down_bps, avg_up_bps (average since the tunnel came up)
     POST /up        {} or {"server": "US-NY-837"}: connect (async, answers at once)
     POST /down      disconnect (async)
     GET  /servers   {"servers": [{"name", "endpoint"}]}
@@ -48,6 +49,7 @@ RETRY_FAILED_SECS = 60
 LINK_SETTLE_SECS = 5      # after a network change, wait this long before judging the tunnel
 SAME_SERVER_TRIES = 3     # recovery retries the chosen server this often before trying others
 HOME_RETRY_SECS = 300     # while on a fallback server, try the chosen one again this often
+TRAFFIC_SECS = 10         # read the tunnel's byte counters this often (local, no traffic)
 
 
 def log(msg):
@@ -145,6 +147,7 @@ class Engine:
         self.nets = None                      # the tunnel's routes, learned ones included
         self.tags = None                      # Microsoft's ranges, to size a pinned range
         self.caught, self.last_catch, self.last_watch = 0, None, 0
+        self.traffic_base, self.avg, self.last_traffic = None, None, 0
         self.stop = threading.Event()
 
     # ---- settings and files ----
@@ -257,6 +260,8 @@ class Engine:
                 "kill_switch": self.settings["kill_switch"], "blocking": self.blocking,
                 "app_watch": self.settings["app_watch"],
                 "caught": self.caught, "last_catch": self.last_catch,
+                "avg_down_bps": round(self.avg[0]) if self.avg else None,
+                "avg_up_bps": round(self.avg[1]) if self.avg else None,
             }
 
     def _state(self, state, error=None, live=None):
@@ -265,6 +270,9 @@ class Engine:
                 log(f"state {self.state} -> {state}" + (f" ({error})" if error else ""))
             if state == "up" and (self.state != "up" or live != self.live):
                 self.since = self.clock()
+                self.traffic_base, self.avg, self.last_traffic = None, None, 0
+            if state != "up":
+                self.traffic_base = self.avg = None
             if state != "up":
                 self.ping_ms = None
             if state == "down":
@@ -459,6 +467,23 @@ class Engine:
             self.action.release()
 
     # ---- background monitor ----
+    def traffic(self):
+        """Average speed since the tunnel came up, from WireGuard's own byte counters.
+
+        `wg show` reads counters the kernel keeps anyway: no packet is sent."""
+        ok, out = self.helper("show")
+        counts = wg.parse_transfer(out) if ok else None
+        if counts is None:
+            return
+        now = (self.clock(), *counts)
+        with self.lock:
+            base = self.traffic_base
+            avg = wg.average_bps(base, now) if base else None
+            if base is None or (avg is None and now[0] > base[0]):
+                self.traffic_base = now  # first reading, or the counters restarted
+            else:
+                self.avg = avg or self.avg
+
     def note_link(self):
         """Watch the default route. A change restarts the silence count, so the
         moments the network takes to switch don't count as a dead tunnel."""
@@ -493,6 +518,9 @@ class Engine:
                 return self.go_home()
             if now - self.ms_checked >= s["ms_check_secs"]:
                 self._ms_check()
+            if now - self.last_traffic >= TRAFFIC_SECS:
+                self.last_traffic = now
+                self.traffic()
             if now - self.last_watch >= s["watch_secs"]:
                 self.last_watch = now
                 self.watch()

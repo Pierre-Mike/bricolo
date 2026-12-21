@@ -16,6 +16,12 @@ use tracing_subscriber::prelude::*;
 
 pub const PREFIX: &str = "bricolo.log";
 
+/// The filter when `BRICOLO_LOG` is unset. iroh's route monitor warns once for
+/// each macOS route message it cannot parse, and a VPN that installs a thousand
+/// routes each time it reconnects turned that into millions of lines and
+/// log files of hundreds of megabytes. Its errors still show.
+const DEFAULT_FILTER: &str = "info,netwatch::netmon=error";
+
 /// Logs to stderr and to `logs/bricolo.log.<date>`. `BRICOLO_LOG` sets the filter.
 /// Keep the guard alive until exit, or the last lines are lost.
 pub fn init(paths: &Paths) -> Result<WorkerGuard> {
@@ -23,8 +29,9 @@ pub fn init(paths: &Paths) -> Result<WorkerGuard> {
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let (file, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::daily(&dir, PREFIX));
-    let filter =
-        || EnvFilter::try_from_env("BRICOLO_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = || {
+        EnvFilter::try_from_env("BRICOLO_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER))
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()

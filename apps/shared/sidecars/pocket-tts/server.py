@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pocket-tts>=4.0.1,<5"]
+# dependencies = ["pocket-tts>=4.0.1,<5", "tokenizers>=0.21,<1"]
 # ///
+# tokenizers 1.0 dropped Tokenizer.get_vocab_size, which pocket-tts 4.0.1 calls
+# while it loads the model. pocket-tts asks for tokenizers>=0.21 with no upper
+# bound, so the cap lives here until a pocket-tts release works with 1.x.
 # Warm pocket-tts synthesis server — the "voice" behind apps/tts.lua.
 #
 #   POST /speak    body=<text>   [header X-Voice: alba]  -> streams the audio as it is made
@@ -47,6 +50,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -414,7 +418,20 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(500, f"__ERROR__ {e}")
 
 
-threading.Thread(target=_load, daemon=True).start()
+def _load_or_exit():
+    """A model that cannot load never gets better: exit, so the node shows the
+    error and restarts with its backoff. Staying up would answer /health with
+    "loading" for ever and make every /speak wait three minutes for a 503."""
+    try:
+        _load()
+    except BaseException:  # noqa: BLE001
+        traceback.print_exc()
+        log("model load failed, exiting")
+        sys.stdout.flush()
+        os._exit(1)
+
+
+threading.Thread(target=_load_or_exit, daemon=True).start()
 log(f"listening on http://{HOST}:{PORT}")
 try:
     # Threading so /health still answers while a sentence is being spoken. The

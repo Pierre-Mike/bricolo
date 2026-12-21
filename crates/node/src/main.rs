@@ -7,6 +7,8 @@ mod library;
 mod logs;
 mod mcp;
 mod mesh;
+#[cfg(unix)]
+mod open_files;
 #[cfg(windows)]
 mod pipe_security;
 mod plugins;

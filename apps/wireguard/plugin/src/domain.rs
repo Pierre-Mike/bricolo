@@ -118,6 +118,10 @@ pub struct Status {
     /// and the last one as "Teams → 4.150.223.96/27".
     pub caught: u64,
     pub last_catch: Option<String>,
+    /// Average speed since the tunnel came up, in bits per second, from
+    /// WireGuard's byte counters (reading them sends nothing).
+    pub avg_down_bps: Option<f64>,
+    pub avg_up_bps: Option<f64>,
 }
 
 /// A non-empty string field, or none.
@@ -155,6 +159,8 @@ impl Status {
             blocking: v["blocking"].as_bool().unwrap_or(false),
             caught: v["caught"].as_u64().unwrap_or(0),
             last_catch: text(v, "last_catch"),
+            avg_down_bps: v["avg_down_bps"].as_f64(),
+            avg_up_bps: v["avg_up_bps"].as_f64(),
         })
     }
 }
@@ -233,6 +239,22 @@ pub fn ms(v: f64) -> String {
     format!("{} ms", v.round() as i64)
 }
 
+/// Bits per second, short: "850 bit/s", "312 kbit/s", "4.2 Mbit/s", "1.1 Gbit/s".
+pub fn bps(v: f64) -> String {
+    let v = v.max(0.0);
+    if v >= 1e9 {
+        format!("{:.1} Gbit/s", v / 1e9)
+    } else if v >= 1e7 {
+        format!("{:.0} Mbit/s", v / 1e6)
+    } else if v >= 1e6 {
+        format!("{:.1} Mbit/s", v / 1e6)
+    } else if v >= 1e3 {
+        format!("{:.0} kbit/s", v / 1e3)
+    } else {
+        format!("{:.0} bit/s", v)
+    }
+}
+
 /// What the plugin knows of the sidecar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -299,7 +321,7 @@ pub fn kill_call(on: bool) -> Call {
     }
 }
 
-/// The widget's rows: Tunnel, Server, Ping, Microsoft, Kill switch, Pinned.
+/// The widget's rows: Tunnel, Server, Ping, Average, Microsoft, Kill switch, Pinned.
 pub fn widget_rows(link: &Link) -> Vec<(String, String)> {
     let s = link.status();
     let tunnel = match (link, s.map(|s| s.state)) {
@@ -312,6 +334,10 @@ pub fn widget_rows(link: &Link) -> Vec<(String, String)> {
     };
     let server = s.and_then(|s| s.server.clone()).unwrap_or(DASH.into());
     let ping = s.and_then(|s| s.ping_ms).map(ms).unwrap_or(DASH.into());
+    let average = match s.map(|s| (s.avg_down_bps, s.avg_up_bps)) {
+        Some((Some(d), Some(u))) => format!("↓ {} ↑ {}", bps(d), bps(u)),
+        _ => DASH.into(),
+    };
     let microsoft = match s.map(|s| (s.ms_ok, s.ms_ms)) {
         Some((Some(true), Some(t))) => format!("OK {}", ms(t)),
         Some((Some(true), None)) => "OK".into(),
@@ -328,6 +354,7 @@ pub fn widget_rows(link: &Link) -> Vec<(String, String)> {
         ("Tunnel".into(), tunnel.into()),
         ("Server".into(), server),
         ("Ping".into(), ping),
+        ("Average".into(), average),
         ("Microsoft".into(), microsoft),
         ("Kill switch".into(), kill.into()),
         (
@@ -811,11 +838,31 @@ mod tests {
                 ("Tunnel", "up"),
                 ("Server", "US-MA-215"),
                 ("Ping", "38 ms"),
+                ("Average", "—"),
                 ("Microsoft", "OK 211 ms"),
                 ("Kill switch", "off"),
                 ("Pinned", "0"),
             ])
         );
+    }
+
+    #[test]
+    fn widget_rows_average() {
+        let mut s = up();
+        s.avg_down_bps = Some(4_230_000.0);
+        s.avg_up_bps = Some(312_400.0);
+        assert_eq!(widget_rows(&Link::Online(s))[3], ("Average".into(), "↓ 4.2 Mbit/s ↑ 312 kbit/s".into()));
+        let s = status(json!({"state": "up", "avg_down_bps": 1200, "avg_up_bps": 80}));
+        assert_eq!((s.avg_down_bps, s.avg_up_bps), (Some(1200.0), Some(80.0)));
+    }
+
+    #[test]
+    fn bps_units() {
+        assert_eq!(bps(850.0), "850 bit/s");
+        assert_eq!(bps(312_400.0), "312 kbit/s");
+        assert_eq!(bps(4_230_000.0), "4.2 Mbit/s");
+        assert_eq!(bps(48_700_000.0), "49 Mbit/s");
+        assert_eq!(bps(1_100_000_000.0), "1.1 Gbit/s");
     }
 
     #[test]
@@ -830,6 +877,7 @@ mod tests {
                 ("Tunnel", "FAILED"),
                 ("Server", "US-MA-215"),
                 ("Ping", "—"),
+                ("Average", "—"),
                 ("Microsoft", "failing"),
                 ("Kill switch", "off"),
                 ("Pinned", "0"),
@@ -844,6 +892,7 @@ mod tests {
                 ("Tunnel", "connecting"),
                 ("Server", "—"),
                 ("Ping", "—"),
+                ("Average", "—"),
                 ("Microsoft", "—"),
                 ("Kill switch", "off"),
                 ("Pinned", "0"),
@@ -859,6 +908,7 @@ mod tests {
                 ("Tunnel", "offline"),
                 ("Server", "—"),
                 ("Ping", "—"),
+                ("Average", "—"),
                 ("Microsoft", "—"),
                 ("Kill switch", "—"),
                 ("Pinned", "—"),
@@ -878,7 +928,7 @@ mod tests {
         let n = w.update(Link::Online(s.clone()));
         assert!(n.contains(&Notice::Toast("Pinned to tunnel: Teams → 4.150.223.96/27".into())));
         assert!(w.update(Link::Online(s.clone())).is_empty());
-        assert_eq!(widget_rows(&Link::Online(s))[5].1, "3");
+        assert_eq!(widget_rows(&Link::Online(s))[6].1, "3");
     }
 
     #[test]
@@ -887,9 +937,9 @@ mod tests {
         assert!(!kill_on(&Link::Online(s.clone())));
         s.kill_switch = true;
         assert!(kill_on(&Link::Online(s.clone())));
-        assert_eq!(widget_rows(&Link::Online(s.clone()))[4].1, "on (idle)");
+        assert_eq!(widget_rows(&Link::Online(s.clone()))[5].1, "on (idle)");
         s.blocking = true;
-        assert_eq!(widget_rows(&Link::Online(s.clone()))[4].1, "blocking");
+        assert_eq!(widget_rows(&Link::Online(s.clone()))[5].1, "blocking");
         let parsed = status(json!({"state": "up", "kill_switch": true, "blocking": true}));
         assert!(parsed.kill_switch && parsed.blocking);
         assert!(!kill_on(&Link::Offline("x".into())));
@@ -903,7 +953,7 @@ mod tests {
     fn microsoft_ok_without_ms() {
         let mut s = up();
         s.ms_ms = None;
-        assert_eq!(widget_rows(&Link::Online(s))[3].1, "OK");
+        assert_eq!(widget_rows(&Link::Online(s))[4].1, "OK");
     }
 
     #[test]
