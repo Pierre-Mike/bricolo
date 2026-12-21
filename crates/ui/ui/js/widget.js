@@ -7,6 +7,11 @@
 // `fill` percent. `now` draws a line across it; when the fill runs past
 // the line, the fill turns to the warning color: at that pace the limit
 // comes before the end of the window.
+//
+// A graph (ui.set-graph-widget) is a gauge with `history`: up to 120 recent
+// values, oldest first. They are drawn under the bar as a filled line, the
+// newest at the right edge, so the line scrolls left as samples come in,
+// like Activity Monitor's CPU history.
 
 import { h } from "./dom.js";
 
@@ -30,12 +35,38 @@ function bar(g) {
   return h("div", { class: ahead ? "gauge-bar ahead" : "gauge-bar", role: "img", "aria-label": label }, segments, line);
 }
 
+const SVG = "http://www.w3.org/2000/svg";
+// Slots across the graph: a short history starts at the right edge.
+const SLOTS = 120;
+
+function svg(tag, attrs) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+function graph(history) {
+  const values = history.slice(-SLOTS).map(clamp);
+  const start = SLOTS - values.length;
+  // y runs down: 0 at the top is 100%.
+  const points = values.map((v, i) => `${start + i},${100 - v}`);
+  if (values.length === 1) points.unshift(`${start - 1},${100 - values[0]}`);
+  const first = points[0].split(",")[0];
+  const area = svg("polygon", { class: "graph-area", points: `${first},100 ${points.join(" ")} ${SLOTS},100` });
+  const line = svg("polyline", { class: "graph-line", points: points.join(" "), "vector-effect": "non-scaling-stroke" });
+  const el = svg("svg", { class: "gauge-graph", viewBox: `0 0 ${SLOTS} 100`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  el.append(area, line);
+  return el;
+}
+
 function gauge(g) {
+  const history = Array.isArray(g.history) ? g.history : [];
   return h(
     "div",
     { class: "gauge" },
     h("div", { class: "gauge-top" }, h("span", {}, g.label), h("b", {}, g.value)),
     bar(g),
+    history.length ? graph(history) : null,
     g.note ? h("p", { class: "gauge-note" }, g.note) : null,
   );
 }

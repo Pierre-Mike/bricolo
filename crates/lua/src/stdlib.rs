@@ -1051,6 +1051,12 @@ impl FromLua for WidgetArg {
                     .map_or(1, |m| m.round().clamp(0.0, 255.0) as u8),
                 now: g.get::<Option<f64>>("now")?.map(percent),
                 note: g.get::<Option<String>>("note")?.unwrap_or_default(),
+                history: g
+                    .get::<Option<Vec<f64>>>("history")?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(percent)
+                    .collect(),
             });
         }
         Ok(WidgetArg(Widget {

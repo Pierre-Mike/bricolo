@@ -8,15 +8,16 @@ import { isRecording, setupHotkeys } from "./chord.js";
 import { tilesChanged } from "./controls.js";
 import { badge, emptyState, h } from "./dom.js";
 import { problemCount, renderHome } from "./home.js";
+import { renderAppsList, renderHomeCards } from "./cards.js";
 import { icon } from "./icons.js";
 import { refresh as refreshLibrary, renderLibrary, setupLibrary, update as updateLibrary } from "./library.js";
 import { isPaletteOpen, openPalette } from "./palette.js";
-import { actions, apps, model, view } from "./store.js";
+import { actions, apps, cardsLayout, model, view } from "./store.js";
 import { invoke, listen, request } from "./tauri.js";
 
 const VIEWS = {
-  home: { title: "Home", icon: "home", render: renderHome },
-  apps: { title: "Apps", icon: "apps", render: renderApps },
+  home: { title: "Home", icon: "home", render: () => (cardsLayout() ? renderHomeCards() : renderHome()) },
+  apps: { title: "Apps", icon: "apps", render: () => (cardsLayout() ? renderAppsList() : renderApps()) },
   sidecars: { title: "Sidecars", icon: "server", render: renderSidecars, group: "System" },
   library: { title: "Library", icon: "library", render: renderLibrary },
   mesh: { title: "Mesh and routes", icon: "network", render: renderMesh },

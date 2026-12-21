@@ -1,6 +1,6 @@
 name = "mac-status"
 version = "0.1.0"
-description = "CPU, GPU, memory, battery, disk and the busiest processes, live in the hub, with quit and force-kill."
+description = "CPU, GPU and memory with live graphs, battery, disk and the busiest processes, in the hub, with quit and force-kill."
 # Standard library interfaces the component imports. `bricolo check` fails if
 # the component imports one that is not listed here.
 imports = ["log", "timer", "ui", "shell", "system", "process"]
@@ -15,4 +15,4 @@ allow = ["/usr/bin/vm_stat", "/usr/sbin/sysctl", "/bin/df", "/usr/sbin/ioreg"]
 # Defaults passed to init as JSON. Override them in node.toml under
 # [plugins.mac-status].
 [settings]
-every_ms = 2000
+every_ms = 1000

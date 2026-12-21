@@ -61,7 +61,7 @@ function missingGrants() {
   return out;
 }
 
-function problems() {
+export function problems() {
   const out = [];
   for (const a of apps()) {
     const state = a.item.state;
@@ -139,7 +139,7 @@ function usersOf(grant) {
 
 // The walkthrough: each grant, what it unlocks and a button to ask for it.
 // Shown on a Mac until every grant is answered or the user closes it.
-function renderSetup() {
+export function renderSetup() {
   if (!library || library.os !== "macos" || prefs.setupDone) return null;
   const grants = library.grants ?? [];
   const open = grants.filter((g) => g.state === "missing" || g.state === "not-asked" || g.state === "restart");
@@ -292,4 +292,15 @@ export function renderHome() {
           small: true,
         }),
   );
+}
+
+// For the cards layout: how many grants are still open, when the
+// walkthrough would show.
+export function setupLeft() {
+  if (!library || library.os !== "macos" || prefs.setupDone) return 0;
+  return (library.grants ?? []).filter((g) => g.state === "missing" || g.state === "not-asked" || g.state === "restart").length;
+}
+
+export function setupTotal() {
+  return library?.grants?.length ?? 0;
 }

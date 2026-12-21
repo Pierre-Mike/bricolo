@@ -6,7 +6,7 @@
 import { chordLabel, hotkeyChip, hotkeyErrors, shortcutName } from "./chord.js";
 import { badge, commands, emptyState, h, toggle } from "./dom.js";
 import { icon } from "./icons.js";
-import { actions, apps, findApp, health, mainSwitch, model, pinKey, prefs, savePrefs, view } from "./store.js";
+import { actions, apps, cardsLayout, displayName, findApp, health, mainSwitch, model, onHome, pinKey, prefs, savePrefs, setOnHome, view } from "./store.js";
 import { busyButton, controlButton, controlSwitch } from "./controls.js";
 import { widgetBody } from "./widget.js";
 
@@ -195,6 +195,8 @@ export function openApp(key, tab) {
   view.open = key;
   // A failed app opens on Health, which says why and offers Reload.
   view.tab = tab ?? (failedApp(a) ? "health" : a.tile?.status_text || a.widget ? "now" : a.tile ? "controls" : a.kind === "plugin" ? "settings" : "shortcuts");
+  // The cards layout has one Overview tab where the other has Now and Controls.
+  if (cardsLayout()) view.tab = tab === "now" || tab === "controls" || !tab ? (failedApp(a) ? "health" : "overview") : tab;
   // Settings load with the drawer, so the tab counts are there from the
   // start and the tabs never shift.
   if (a.kind === "plugin") loadSettings(a);
@@ -225,7 +227,7 @@ function moveInGrid(e) {
 
 // Tab keys: ← and → move along the drawer's tabs, Home and End to the ends.
 function moveTab(e, a) {
-  const keys = TABS.map(([key]) => key);
+  const keys = tabs().map(([key]) => key);
   const at = keys.indexOf(view.tab);
   const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: keys.length - 1 }[e.key];
   if (to === undefined) return;
@@ -245,6 +247,15 @@ const TABS = [
   ["health", "Health"],
 ];
 
+const CARD_TABS = [
+  ["overview", "Overview"],
+  ["settings", "Settings"],
+  ["shortcuts", "Shortcuts"],
+  ["health", "Health"],
+];
+
+const tabs = () => (cardsLayout() ? CARD_TABS : TABS);
+
 export function renderDrawer() {
   const root = document.getElementById("drawer-root");
   const a = view.open ? findApp(view.open) : null;
@@ -261,6 +272,7 @@ export function renderDrawer() {
   const settings = view.settings[a.item.name];
   const drafts = Object.keys(view.drafts[a.item.name] ?? {}).length;
   const counts = {
+    overview: null,
     controls: (a.tile?.switches.length ?? 0) + (a.tile?.buttons.length ?? 0) || null,
     settings: drafts ? "•" : settings?.settings?.filter((s) => !s.hidden).length || null,
     shortcuts: Object.keys(a.item.hotkeys ?? {}).length || null,
@@ -279,7 +291,8 @@ export function renderDrawer() {
   root.dataset.open = a.key;
   root.dataset.tab = view.tab;
   const enabled = a.item.state !== "disabled";
-  const body = { now: tabNow, controls: tabControls, settings: tabSettings, shortcuts: tabShortcuts, health: tabHealth }[view.tab](a);
+  if (!tabs().some(([key]) => key === view.tab)) view.tab = cardsLayout() ? "overview" : "now";
+  const body = { overview: tabOverview, now: tabNow, controls: tabControls, settings: tabSettings, shortcuts: tabShortcuts, health: tabHealth }[view.tab](a);
   root.replaceChildren(
     h("div", { class: opening ? "scrim opening" : "scrim", onclick: closeApp }),
     h(
@@ -295,9 +308,9 @@ export function renderDrawer() {
             "h2",
             {},
             dot(a),
-            h("span", { class: "name" }, a.label),
+            h("span", { class: "name" }, cardsLayout() ? displayName(a) : a.label),
             a.item.version ? h("span", { class: "version" }, `v${a.item.version}`) : null,
-            h("span", { class: "badge kind" }, icon(a.kind, { size: 11 }), a.kind),
+            cardsLayout() ? null : h("span", { class: "badge kind" }, icon(a.kind, { size: 11 }), a.kind),
           ),
           h(
             "div",
@@ -321,7 +334,7 @@ export function renderDrawer() {
         h(
           "nav",
           { class: "tabs", role: "tablist", onkeydown: (e) => moveTab(e, a) },
-          TABS.map(([key, label]) =>
+          tabs().map(([key, label]) =>
             h(
               "button",
               {
@@ -412,6 +425,93 @@ function tabNow(a) {
         )
       : null,
     !a.tile?.status_text && !a.widget ? nothing("This app shows no status line and no widget.") : null,
+  ];
+}
+
+// The cards layout's first tab: what the app says and shows, then what it
+// can do, then whether it has a card on Home.
+function tabOverview(a) {
+  if (failedApp(a)) return [nothing(FAILED_TEXT)];
+  if (a.item.state === "disabled") return [nothing(OFF_TEXT, "power")];
+  const tile = a.tile;
+  const main = mainSwitch(tile);
+  const home = onHome(a);
+  return [
+    h(
+      "div",
+      { class: "tile ov-home" },
+      h(
+        "div",
+        { class: "row between" },
+        h("span", {}, h("b", {}, "Show on Home"), h("span", { class: "meta" }, home ? " · its card shows the values and switch below" : " · a card with its status and switch")),
+        toggle(
+          home,
+          (on) => {
+            setOnHome(a, on);
+            actions.render();
+          },
+          "Show on Home",
+          { focus: `on-home:${a.owner}` },
+        ),
+      ),
+    ),
+    tile?.status_text || a.widget
+      ? h(
+          "div",
+          { class: "tile" },
+          tile?.status_text ? h("div", { class: "status-big" }, tile.status_text) : null,
+          a.widget ? widgetBody(a.widget) : null,
+        )
+      : null,
+    tile?.switches.length
+      ? h(
+          "div",
+          { class: "tile" },
+          h("div", { class: "meta" }, "Switches"),
+          tile.switches.map((sw) => {
+            const key = pinKey(a.owner, sw.id);
+            const isMain = sw === main;
+            const pinned = isMain || prefs.pins.has(key);
+            const name = sw.label || sw.id;
+            return h(
+              "div",
+              { class: "ctl-row" },
+              h("span", { class: "grow ctl-label", title: name }, name),
+              isMain
+                ? h("span", { class: "meta", title: "An app's only switch is always on its card" }, "On its card")
+                : h(
+                    "button",
+                    {
+                      class: `pin ${pinned ? "on" : ""}`,
+                      title: pinned ? "Take off its Home card" : "Show on its Home card",
+                      "aria-pressed": String(pinned),
+                      "data-focus": `pin:${key}`,
+                      disabled: !home,
+                      onclick: () => {
+                        if (pinned) prefs.pins.delete(key);
+                        else prefs.pins.add(key);
+                        savePrefs();
+                        actions.render();
+                      },
+                    },
+                    pinned ? "On its card" : "Add to card",
+                  ),
+              switchFor(a, sw, "drawer"),
+            );
+          }),
+        )
+      : null,
+    tile?.buttons.length
+      ? h(
+          "div",
+          { class: "tile" },
+          h("div", { class: "meta" }, "Actions"),
+          h("div", { class: "buttons ctl-buttons" }, tile.buttons.map((b) => controlButton(a.owner, b))),
+        )
+      : null,
+    !tile?.status_text && !a.widget && !tile?.switches.length && !tile?.buttons.length
+      ? nothing(Object.keys(a.item.hotkeys ?? {}).length ? "This app shows nothing here. Its shortcuts run it." : "This app shows nothing here.")
+      : null,
   ];
 }
 

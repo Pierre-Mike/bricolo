@@ -40,20 +40,47 @@ function loadPrefs() {
       pins: new Set(saved.pins ?? []),
       hiddenWidgets: new Set(saved.hiddenWidgets ?? []),
       setupDone: saved.setupDone === true,
+      // A layout counts only once someone picked it with ?layout=, so a
+      // "classic" saved back when it was the default does not stick.
+      layout: layoutFromUrl() ?? (saved.layoutPicked && saved.layout === "classic" ? "classic" : "cards"),
+      layoutPicked: layoutFromUrl() !== null || saved.layoutPicked === true,
+      homeAdded: new Set(saved.homeAdded ?? []),
+      homeRemoved: new Set(saved.homeRemoved ?? []),
     };
   } catch {
-    return { pins: new Set(), hiddenWidgets: new Set(), setupDone: false };
+    return { pins: new Set(), hiddenWidgets: new Set(), setupDone: false, layout: layoutFromUrl() ?? "cards", layoutPicked: layoutFromUrl() !== null, homeAdded: new Set(), homeRemoved: new Set() };
   }
+}
+
+// The layout: "cards" (the default: one card per app, see
+// docs/research/app-vs-widget.md) or "classic" (Home with widgets and pins,
+// Apps as cards). `?layout=classic` picks the old one in the dev hub, and the
+// hub remembers it.
+function layoutFromUrl() {
+  const asked = new URLSearchParams(globalThis.location?.search ?? "").get("layout");
+  return asked === "cards" || asked === "classic" ? asked : null;
 }
 
 // pins: "<owner>\u0000<switch id>"; hiddenWidgets: owners whose widget
 // stays off Home; setupDone: the user closed Home's setup walkthrough.
+// In the cards layout, homeAdded and homeRemoved are the owners the user
+// put on Home or took off it, against the default (onHome below).
 export const prefs = loadPrefs();
+// A layout picked with ?layout= is kept for the next start.
+if (layoutFromUrl()) savePrefs();
 
 export function savePrefs() {
   localStorage.setItem(
     PREFS,
-    JSON.stringify({ pins: [...prefs.pins], hiddenWidgets: [...prefs.hiddenWidgets], setupDone: prefs.setupDone }),
+    JSON.stringify({
+      pins: [...prefs.pins],
+      hiddenWidgets: [...prefs.hiddenWidgets],
+      setupDone: prefs.setupDone,
+      layout: prefs.layout,
+      layoutPicked: prefs.layoutPicked,
+      homeAdded: [...prefs.homeAdded],
+      homeRemoved: [...prefs.homeRemoved],
+    }),
   );
 }
 
@@ -87,4 +114,29 @@ export function health(a) {
   if (state === "disabled" || state === "stopped") return "off";
   if (state !== "running") return "err";
   return a.item.error ? "warn" : "ok";
+}
+
+export const cardsLayout = () => prefs.layout === "cards";
+
+// In the cards layout, whether an app has a card on Home. By default an
+// app with something to see or flip there does: values, or a switch.
+export function onHome(a) {
+  if (prefs.homeRemoved.has(a.owner)) return false;
+  if (prefs.homeAdded.has(a.owner)) return true;
+  return !!a.widget || (a.tile?.switches.length ?? 0) > 0;
+}
+
+export function setOnHome(a, on) {
+  prefs.homeAdded.delete(a.owner);
+  prefs.homeRemoved.delete(a.owner);
+  const byDefault = !!a.widget || (a.tile?.switches.length ?? 0) > 0;
+  if (on !== byDefault) (on ? prefs.homeAdded : prefs.homeRemoved).add(a.owner);
+  savePrefs();
+}
+
+// One name per app in the cards layout: "voice-agent" reads "Voice agent",
+// "center_window.lua" reads "Center window".
+export function displayName(a) {
+  const base = a.item.name.replace(/[-_]+/g, " ").trim();
+  return base.charAt(0).toUpperCase() + base.slice(1);
 }

@@ -6,8 +6,8 @@
 //!
 //! - Each owner (a plugin, or a script as `<name>.lua`) has at most one
 //!   tile. `set_tile` replaces it. The hub draws it inside the owner's card.
-//! - Each owner has at most one widget, display only, which the hub's
-//!   Widgets view draws. `set_widget` replaces it.
+//! - Each owner has at most one widget, display only, which the hub draws
+//!   on the owner's card on Home and in its drawer. `set_widget` replaces it.
 //! - Each owner has at most one panel of each kind. Showing a kind again
 //!   replaces that panel and keeps its id, so a caption can update many
 //!   times a second without piling up.
@@ -40,6 +40,7 @@ const MAX_CHOICES: usize = 50;
 const MAX_ROWS: usize = 16;
 const MAX_GAUGES: usize = 8;
 const MAX_MARKS: u8 = 32;
+const MAX_HISTORY: usize = 120;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switch {
@@ -70,8 +71,8 @@ pub struct WidgetRow {
     pub value: String,
 }
 
-/// A display-only widget in the hub's Widgets view: no switches or
-/// buttons, which belong in the tile.
+/// A display-only widget, drawn on the owner's card on the hub's Home: no
+/// switches or buttons, which belong in the tile.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Widget {
     pub title: String,
@@ -83,7 +84,8 @@ pub struct Widget {
 
 /// A bar across a widget: `label` and `value` above it, `note` under it,
 /// split into `marks` segments, filled to `fill` percent, with a line at
-/// `now` percent.
+/// `now` percent. A non-empty `history` draws a graph of recent values,
+/// oldest first, under the bar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gauge {
     pub label: String,
@@ -94,6 +96,8 @@ pub struct Gauge {
     pub now: Option<u8>,
     #[serde(default)]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -345,6 +349,14 @@ fn check_widget(widget: &Widget) -> Result<(), CallError> {
             return Err(CallError::Failed(format!(
                 "a gauge has 1 to {MAX_MARKS} marks"
             )));
+        }
+        if g.history.len() > MAX_HISTORY {
+            return Err(CallError::Failed(format!(
+                "a graph has at most {MAX_HISTORY} values"
+            )));
+        }
+        if g.history.iter().any(|&v| v > 100) {
+            return Err(CallError::Failed("a graph's values are 0 to 100".into()));
         }
     }
     Ok(())
@@ -665,6 +677,7 @@ mod tests {
             marks: 5,
             now: Some(44),
             note: "Resets in 2 h 48 min".into(),
+            history: Vec::new(),
         }
     }
 
@@ -683,6 +696,24 @@ mod tests {
             plain.get("gauges").is_none(),
             "plain widgets stay as they were"
         );
+        assert!(
+            json["gauges"][0].get("history").is_none(),
+            "gauges without a graph stay as they were"
+        );
+    }
+
+    #[tokio::test]
+    async fn graphs_carry_their_history() {
+        let (ui, _) = ui();
+        let caller = Caller::new("mac");
+        let mut w = widget();
+        w.gauges = vec![Gauge {
+            history: vec![3, 40, 97],
+            ..gauge()
+        }];
+        ui.set_widget(&caller, w.clone()).unwrap();
+        let json = serde_json::to_value(&ui.snapshot().widgets["mac"]).unwrap();
+        assert_eq!(json["gauges"][0]["history"], serde_json::json!([3, 40, 97]));
     }
 
     #[tokio::test]
@@ -708,6 +739,14 @@ mod tests {
             },
             Gauge {
                 note: "x".repeat(MAX_TITLE + 1),
+                ..gauge()
+            },
+            Gauge {
+                history: vec![101],
+                ..gauge()
+            },
+            Gauge {
+                history: vec![0; MAX_HISTORY + 1],
                 ..gauge()
             },
         ] {
