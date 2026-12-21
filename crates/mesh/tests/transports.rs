@@ -410,8 +410,12 @@ async fn datagrams_and_sharing(transports: impl Fn(&str, &str) -> Vec<TransportC
         }
     };
     assert_eq!(&payload[..], &big[..]);
-    // Not in linux's allow list on the Mac: dropped.
-    linux.send_datagram("mac", "secret", &big).await.unwrap();
+    // Not in linux's allow list on the Mac: dropped. The Mac stops reading
+    // a stream datagram it drops, often before linux has written it all,
+    // which is still no error for the sender; send many to hit that.
+    for _ in 0..100 {
+        linux.send_datagram("mac", "secret", &big).await.unwrap();
+    }
     linux.send_datagram("mac", "secret", b"s").await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     while let Ok(d) = rx.try_recv() {

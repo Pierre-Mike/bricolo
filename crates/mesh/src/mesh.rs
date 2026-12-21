@@ -370,13 +370,21 @@ impl Mesh {
             plugin: String::new(),
         };
         let (mut send, _recv) = remote.conn.open_bi().await.map_err(|_| remote.lost())?;
-        send_value(&mut send, &header)
-            .await
-            .map_err(|_| remote.lost())?;
-        write_frame(&mut send, payload)
-            .await
-            .map_err(|_| remote.lost())?;
-        send.finish();
+        let sent = match send_value(&mut send, &header).await {
+            Ok(()) => write_frame(&mut send, payload).await,
+            Err(e) => Err(e),
+        };
+        match sent {
+            Ok(()) => send.finish(),
+            // The peer stops reading a datagram it drops, such as one
+            // whose capability is not in this node's allow list, and that
+            // can land before the write ends. Like a lost datagram, that
+            // is no error; only a closed connection is.
+            Err(e) if remote.conn.close_reason().is_none() => {
+                tracing::debug!(peer = %peer, "{capability} datagram not taken: {e}");
+            }
+            Err(_) => return Err(remote.lost()),
+        }
         Ok(())
     }
 
