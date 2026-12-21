@@ -32,9 +32,10 @@ interface ui {
     value: string,
   }
 
-  /// A display-only view of values worth a glance, in the hub's Widgets
-  /// view: the time in other cities, the battery level. It has no switches
-  /// or buttons; those go in the tile. Most plugins have none.
+  /// A display-only view of values worth a glance, drawn on the app's card
+  /// on the hub's Home and in its drawer: the time in other cities, the
+  /// battery level. It has no switches or buttons; those go in the tile.
+  /// Most plugins have none.
   record widget {
     title: string,
     rows: list<widget-row>,

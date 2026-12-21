@@ -307,9 +307,13 @@
     },
     "mac-status": {
       title: "This Mac",
+      gauges: [
+        { label: "CPU", value: "23%", fill: 23, marks: 20, note: "10 cores", history: [8, 9, 14, 31, 62, 48, 22, 17, 12, 9, 11, 35, 71, 88, 54, 30, 19, 14, 21, 23] },
+        { label: "GPU", value: "6%", fill: 6, marks: 20, note: "", history: [2, 3, 2, 4, 12, 18, 9, 4, 3, 3, 2, 5, 22, 31, 14, 6, 4, 3, 5, 6] },
+        { label: "Memory", value: "62%", fill: 62, marks: 20, note: "20 GB of 32 GB", history: [60, 60, 61, 61, 62, 62, 62, 63, 63, 62, 62, 62, 62, 63, 63, 62, 62, 62, 62, 62] },
+      ],
       rows: [
         { label: "Battery", value: "87%, on power" },
-        { label: "Memory", value: "62%, 20 of 32 GB" },
         { label: "Disk", value: "187 GB free" },
       ],
     },

@@ -642,20 +642,35 @@ impl From<ui::GaugeWidget> for Widget {
     fn from(w: ui::GaugeWidget) -> Self {
         Self {
             title: w.title,
+            gauges: w.gauges.into_iter().map(|g| gauge(g, Vec::new())).collect(),
+            rows: widget_rows(w.rows),
+        }
+    }
+}
+
+impl From<ui::GraphWidget> for Widget {
+    fn from(w: ui::GraphWidget) -> Self {
+        Self {
+            title: w.title,
             gauges: w
-                .gauges
+                .graphs
                 .into_iter()
-                .map(|g| Gauge {
-                    label: g.label,
-                    value: g.value,
-                    fill: g.fill,
-                    marks: g.marks,
-                    now: g.now,
-                    note: g.note,
-                })
+                .map(|g| gauge(g.gauge, g.history))
                 .collect(),
             rows: widget_rows(w.rows),
         }
+    }
+}
+
+fn gauge(g: ui::Gauge, history: Vec<u8>) -> Gauge {
+    Gauge {
+        label: g.label,
+        value: g.value,
+        fill: g.fill,
+        marks: g.marks,
+        now: g.now,
+        note: g.note,
+        history,
     }
 }
 
@@ -690,6 +705,10 @@ impl ui::Host for HostState {
     }
 
     fn set_gauge_widget(&mut self, widget: ui::GaugeWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_graph_widget(&mut self, widget: ui::GraphWidget) -> Result<(), CallError> {
         Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
     }
 

@@ -30,7 +30,7 @@
       if (q.get("edit")) {
         // The last number field goes up by ten: one unsaved change.
         const fields = await until(() => {
-          const all = document.querySelectorAll('.drawer .field-input input[type="number"]');
+          const all = document.querySelectorAll('.drawer .field-input input.num');
           return all.length ? all : null;
         });
         const input = fields?.[fields.length - 1];

@@ -1,7 +1,7 @@
 //! The logic, with no capability calls and no generated bindings, so
 //! `cargo test` runs it natively.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
@@ -17,9 +17,29 @@ impl Settings {
             .ok()
             .and_then(|c| c["every_ms"].as_u64())
             .and_then(|ms| u32::try_from(ms).ok())
-            .unwrap_or(2_000)
-            .max(1_000);
+            .unwrap_or(1_000)
+            .max(500);
         Settings { every_ms }
+    }
+}
+
+/// Samples kept for each graph: two minutes at one a second.
+pub const HISTORY: usize = 120;
+
+/// The last [`HISTORY`] samples of one value, 0 to 100, oldest first.
+#[derive(Debug, Default)]
+pub struct History(VecDeque<u8>);
+
+impl History {
+    pub fn push(&mut self, value: u8) {
+        if self.0.len() == HISTORY {
+            self.0.pop_front();
+        }
+        self.0.push_back(value.min(100));
+    }
+
+    pub fn values(&self) -> Vec<u8> {
+        self.0.iter().copied().collect()
     }
 }
 
@@ -90,6 +110,56 @@ pub struct Proc {
     pub name: String,
     pub cpu: f32,
     pub memory: u64,
+}
+
+/// Process lists averaged for the widget and the kill list: 30 seconds at
+/// one a second.
+pub const PROC_SAMPLES: usize = 30;
+
+/// The last [`PROC_SAMPLES`] process lists, oldest first.
+#[derive(Debug, Default)]
+pub struct ProcHistory(VecDeque<Vec<Proc>>);
+
+impl ProcHistory {
+    pub fn push(&mut self, procs: Vec<Proc>) {
+        // A failed read lists nothing; keep the last good ones.
+        if procs.is_empty() {
+            return;
+        }
+        if self.0.len() == PROC_SAMPLES {
+            self.0.pop_front();
+        }
+        self.0.push_back(procs);
+    }
+
+    /// The processes still running, each with its average CPU and memory.
+    /// CPU counts the samples before a process started as 0, so a new one
+    /// does not jump to the top on one busy second. Memory averages only
+    /// the samples that have the process, so it is not understated.
+    pub fn average(&self) -> Vec<Proc> {
+        let Some(latest) = self.0.back() else {
+            return Vec::new();
+        };
+        // By pid and name, since the system reuses pids.
+        let mut sums: HashMap<(u32, &str), (f64, f64, f64)> = HashMap::new();
+        for p in self.0.iter().flatten() {
+            let s = sums.entry((p.pid, &p.name)).or_default();
+            s.0 += f64::from(p.cpu);
+            s.1 += p.memory as f64;
+            s.2 += 1.0;
+        }
+        latest
+            .iter()
+            .map(|p| {
+                let (cpu, memory, seen) = sums[&(p.pid, p.name.as_str())];
+                Proc {
+                    cpu: (cpu / self.0.len() as f64) as f32,
+                    memory: (memory / seen) as u64,
+                    ..p.clone()
+                }
+            })
+            .collect()
+    }
 }
 
 /// "1.2 GB" or "340 MB".
@@ -326,6 +396,28 @@ Pages occupied by compressor:            100000.
     }
 
     #[test]
+    fn averages_processes_still_running() {
+        let mut h = ProcHistory::default();
+        assert!(h.average().is_empty());
+        h.push(vec![p(1, "a", 10.0, 100), p(2, "gone", 90.0, 50)]);
+        h.push(vec![p(1, "a", 30.0, 300), p(3, "new", 50.0, 80)]);
+        h.push(vec![]);
+        assert_eq!(h.average(), [p(1, "a", 20.0, 200), p(3, "new", 25.0, 80)]);
+    }
+
+    #[test]
+    fn process_average_forgets_old_samples_and_reused_pids() {
+        let mut h = ProcHistory::default();
+        h.push(vec![p(1, "old", 100.0, 900)]);
+        h.push(vec![p(1, "a", 100.0, 900)]);
+        assert_eq!(h.average(), [p(1, "a", 50.0, 900)]);
+        for _ in 0..PROC_SAMPLES {
+            h.push(vec![p(1, "a", 4.0, 10)]);
+        }
+        assert_eq!(h.average(), [p(1, "a", 4.0, 10)]);
+    }
+
+    #[test]
     fn formats_processes() {
         assert_eq!(bytes(340 << 20), "340 MB");
         assert_eq!(bytes(1288 << 20), "1.3 GB");
@@ -345,12 +437,27 @@ Pages occupied by compressor:            100000.
 
     #[test]
     fn settings_fall_back_to_defaults() {
-        assert_eq!(Settings::from_json("{}").every_ms, 2_000);
+        assert_eq!(Settings::from_json("{}").every_ms, 1_000);
         assert_eq!(
             Settings::from_json(r#"{"every_ms":60000}"#).every_ms,
             60_000
         );
-        assert_eq!(Settings::from_json(r#"{"every_ms":5}"#).every_ms, 1_000);
-        assert_eq!(Settings::from_json("junk").every_ms, 2_000);
+        assert_eq!(Settings::from_json(r#"{"every_ms":5}"#).every_ms, 500);
+        assert_eq!(Settings::from_json("junk").every_ms, 1_000);
+    }
+
+    #[test]
+    fn history_keeps_the_last_samples_in_order() {
+        let mut h = History::default();
+        h.push(5);
+        h.push(250);
+        assert_eq!(h.values(), vec![5, 100]);
+        for v in 0..HISTORY as u8 + 10 {
+            h.push(v % 100);
+        }
+        let v = h.values();
+        assert_eq!(v.len(), HISTORY);
+        assert_eq!(v.first(), Some(&10));
+        assert_eq!(v.last(), Some(&29));
     }
 }

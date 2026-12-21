@@ -32,9 +32,10 @@ interface ui {
     value: string,
   }
 
-  /// A display-only view of values worth a glance, in the hub's Widgets
-  /// view: the time in other cities, the battery level. It has no switches
-  /// or buttons; those go in the tile. Most plugins have none.
+  /// A display-only view of values worth a glance, drawn on the app's card
+  /// on the hub's Home and in its drawer: the time in other cities, the
+  /// battery level. It has no switches or buttons; those go in the tile.
+  /// Most plugins have none.
   record widget {
     title: string,
     rows: list<widget-row>,
@@ -61,6 +62,22 @@ interface ui {
   record gauge-widget {
     title: string,
     gauges: list<gauge>,
+    rows: list<widget-row>,
+  }
+
+  /// A gauge with a graph of its recent values under the bar, like a CPU
+  /// meter that scrolls as new samples come in.
+  record graph {
+    gauge: gauge,
+    /// Up to 120 values, 0 to 100, oldest first. Send the last sample as
+    /// the gauge's fill too.
+    history: list<u8>,
+  }
+
+  /// A widget with graphs above its rows.
+  record graph-widget {
+    title: string,
+    graphs: list<graph>,
     rows: list<widget-row>,
   }
 
@@ -100,6 +117,9 @@ interface ui {
   /// Sets or replaces this plugin's widget with gauges. At most 8 gauges
   /// and 16 rows.
   set-gauge-widget: func(widget: gauge-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with graphs. At most 8 graphs
+  /// and 16 rows.
+  set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that

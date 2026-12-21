@@ -33,20 +33,20 @@ _Avoid_: model server, model servers
 The `bricolo-ui` window that shows Home, the apps, sidecars, the library, mesh peers and logs.
 
 **Home**:
-The hub's first view: what needs attention, the switches the user pinned, and every widget.
+The hub's first view: one line for what needs attention, one for setting up the Mac, then a card for each app the user shows there.
 
 **Controls**:
 The status line, switches and buttons a script or plugin shows inside its card through the `ui` capability. The WIT and the code call them a `tile` (`set-tile`).
 
 **Widget**:
-A display-only view of a value worth glancing at, such as the time in other cities or the battery level, shown in the hub's Widgets view. It has no switches or buttons, and most apps have none.
+A display-only view of a value worth glancing at, such as the time in other cities or the battery level, shown on the app's card on Home and in its drawer's Overview. It has no switches or buttons, and most apps have none.
 
 **Card**:
-The hub's box for one plugin or script in the Apps view: its state, one line of status, its shortcuts and its main switch. A click opens its drawer.
+The hub's box for one plugin or script on Home: its name and state, its status line, its widget, its main switch and the switches the user added to it. A click opens its drawer. The Apps view shows each app as a row instead.
 _Avoid_: plugin tile, plugin tiles, script tile, script tiles
 
 **Drawer**:
-The part of the hub that slides in over the Apps view for one plugin or script, with the tabs Now, Controls, Settings, Shortcuts and Health.
+The part of the hub that slides in over Home or the Apps view for one plugin or script, with the tabs Overview, Settings, Shortcuts and Health.
 
 **Setting**:
 One key of a plugin's `[settings]` in `plugin.toml`, passed to `init` and overridden per node in `[plugins.<name>]` of `node.toml`, through the drawer's Settings tab or by hand. A setting changes how an app behaves; controls act now.

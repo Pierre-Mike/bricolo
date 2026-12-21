@@ -1,10 +1,15 @@
-//! mac-status: a live view of this Mac in the hub, refreshed every 2 seconds.
+//! mac-status: a live view of this Mac in the hub, refreshed every second.
 //!
-//! The widget shows gauges for CPU, GPU and memory, then battery, free
+//! The widget shows CPU, GPU and memory as gauges, each with a graph of
+//! its last two minutes that scrolls as samples come in, like Activity
+//! Monitor or Stats. Then battery, free
 //! disk and the busiest processes. The tile repeats CPU, GPU and memory on
 //! its status line and has two buttons: "Quit a process…" (SIGTERM, so the
 //! app can save) and "Force kill…" (SIGKILL). Each opens a choice list of
 //! the busiest processes; picking one stops or kills it.
+//!
+//! The process list and both choice lists use each process's average over
+//! the last 30 seconds, and the list is redrawn every 5, so it can be read.
 //!
 //! CPU is the sum of every process's share of one core, over the number of
 //! cores. GPU is `ioreg`'s "Device Utilization %", which needs no root.
@@ -34,14 +39,17 @@ use std::cell::RefCell;
 use bricolo::stdlib::log::{self, Level};
 use bricolo::stdlib::types::UiEvent;
 use bricolo::stdlib::{process, shell, system, timer, ui};
-use domain::Proc;
+use domain::{History, Proc, ProcHistory};
 
 /// Processes listed in the widget.
 const WIDGET_PROCS: usize = 8;
 /// Processes offered in the kill list.
 const CHOICE_PROCS: usize = 15;
 /// Battery and disk change slowly: read them every this many ticks.
-const SLOW_EVERY: u32 = 15;
+const SLOW_EVERY: u32 = 30;
+/// Redraw the process rows every this many ticks, so they hold still long
+/// enough to read.
+const PROCS_EVERY: u32 = 5;
 
 const QUIT: &str = "quit";
 const KILL: &str = "kill";
@@ -52,8 +60,13 @@ struct State {
     tick: u32,
     /// Battery and disk rows from the last slow read.
     slow_rows: Vec<(String, String)>,
-    /// Every process from the last read.
-    procs: Vec<Proc>,
+    /// Recent process lists, averaged for the rows and the kill list.
+    procs: ProcHistory,
+    /// Process rows from the last redraw.
+    proc_rows: Vec<(String, String)>,
+    cpu: History,
+    gpu: History,
+    memory: History,
     /// The open choice list: its panel id, the action, and the processes
     /// in the order shown.
     pending: Option<(String, &'static str, Vec<Proc>)>,
@@ -134,45 +147,60 @@ async fn draw() {
     };
     let mem_pct = mem.map(|(used, total)| domain::percent(used, total));
 
-    let mut gauges = vec![gauge(
-        "CPU",
-        format!("{cpu}%"),
-        cpu,
-        format!("{cores} cores"),
-    )];
+    let (cpu_hist, gpu_hist, mem_hist) = STATE.with_borrow_mut(|s| {
+        s.cpu.push(cpu);
+        if let Some(g) = gpu {
+            s.gpu.push(g);
+        }
+        if let Some(m) = mem_pct {
+            s.memory.push(m);
+        }
+        (s.cpu.values(), s.gpu.values(), s.memory.values())
+    });
+
+    let mut graphs = vec![graph("CPU", cpu, format!("{cores} cores"), cpu_hist)];
     if let Some(g) = gpu {
-        gauges.push(gauge("GPU", format!("{g}%"), g, String::new()));
+        graphs.push(graph("GPU", g, String::new(), gpu_hist));
     }
     if let (Some((used, total)), Some(pct)) = (mem, mem_pct) {
-        gauges.push(gauge(
+        graphs.push(graph(
             "Memory",
-            format!("{pct}%"),
             pct,
             format!(
                 "{} of {}",
                 domain::bytes(used as u64),
                 domain::bytes(total as u64)
             ),
+            mem_hist,
         ));
     }
 
-    let mut rows = STATE.with_borrow(|s| s.slow_rows.clone());
-    rows.extend(
-        domain::top(&procs, WIDGET_PROCS)
-            .iter()
-            .map(domain::proc_row),
-    );
+    let mut rows = STATE.with_borrow_mut(|s| {
+        s.procs.push(procs);
+        if tick == 1 || tick % PROCS_EVERY == 0 {
+            s.proc_rows = domain::top(&s.procs.average(), WIDGET_PROCS)
+                .iter()
+                .map(domain::proc_row)
+                .collect();
+        }
+        let mut rows = s.slow_rows.clone();
+        if !s.proc_rows.is_empty() {
+            rows.push(("Busiest apps".into(), "CPU · memory, average".into()));
+        }
+        rows.extend(s.proc_rows.iter().cloned());
+        rows
+    });
     rows.truncate(16);
 
-    let widget = ui::GaugeWidget {
+    let widget = ui::GraphWidget {
         title: "This Mac".into(),
-        gauges,
+        graphs,
         rows: rows
             .into_iter()
             .map(|(label, value)| ui::WidgetRow { label, value })
             .collect(),
     };
-    if let Err(e) = ui::set_gauge_widget(&widget) {
+    if let Err(e) = ui::set_graph_widget(&widget) {
         warn(&format!("cannot set the widget: {e:?}"));
     }
 
@@ -194,18 +222,19 @@ async fn draw() {
     if let Err(e) = ui::set_tile(&tile) {
         warn(&format!("cannot set the tile: {e:?}"));
     }
-
-    STATE.with_borrow_mut(|s| s.procs = procs);
 }
 
-fn gauge(label: &str, value: String, fill: u8, note: String) -> ui::Gauge {
-    ui::Gauge {
-        label: label.into(),
-        value,
-        fill,
-        marks: 20,
-        now: None,
-        note,
+fn graph(label: &str, fill: u8, note: String, history: Vec<u8>) -> ui::Graph {
+    ui::Graph {
+        gauge: ui::Gauge {
+            label: label.into(),
+            value: format!("{fill}%"),
+            fill,
+            marks: 20,
+            now: None,
+            note,
+        },
+        history,
     }
 }
 
@@ -224,7 +253,7 @@ fn toast(text: String) {
 
 /// Opens the choice list of the busiest processes for `action`.
 fn open_list(action: &'static str) {
-    let procs = STATE.with_borrow(|s| domain::top(&s.procs, CHOICE_PROCS));
+    let procs = STATE.with_borrow(|s| domain::top(&s.procs.average(), CHOICE_PROCS));
     if procs.is_empty() {
         toast("No processes to show yet.".into());
         return;

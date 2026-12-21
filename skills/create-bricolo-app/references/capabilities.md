@@ -1312,9 +1312,10 @@ interface ui {
     value: string,
   }
 
-  /// A display-only view of values worth a glance, in the hub's Widgets
-  /// view: the time in other cities, the battery level. It has no switches
-  /// or buttons; those go in the tile. Most plugins have none.
+  /// A display-only view of values worth a glance, drawn on the app's card
+  /// on the hub's Home and in its drawer: the time in other cities, the
+  /// battery level. It has no switches or buttons; those go in the tile.
+  /// Most plugins have none.
   record widget {
     title: string,
     rows: list<widget-row>,
@@ -1341,6 +1342,22 @@ interface ui {
   record gauge-widget {
     title: string,
     gauges: list<gauge>,
+    rows: list<widget-row>,
+  }
+
+  /// A gauge with a graph of its recent values under the bar, like a CPU
+  /// meter that scrolls as new samples come in.
+  record graph {
+    gauge: gauge,
+    /// Up to 120 values, 0 to 100, oldest first. Send the last sample as
+    /// the gauge's fill too.
+    history: list<u8>,
+  }
+
+  /// A widget with graphs above its rows.
+  record graph-widget {
+    title: string,
+    graphs: list<graph>,
     rows: list<widget-row>,
   }
 
@@ -1380,6 +1397,9 @@ interface ui {
   /// Sets or replaces this plugin's widget with gauges. At most 8 gauges
   /// and 16 rows.
   set-gauge-widget: func(widget: gauge-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with graphs. At most 8 graphs
+  /// and 16 rows.
+  set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that
@@ -1396,7 +1416,7 @@ In a script:
 |---|---|---|
 | `bricolo.ui.set_tile{title=, status=, switches=, buttons=, on_switch=, on_button=}` | `true` | Sets or replaces this script's tile in the hub. A switch is `{id, label, on}`, a button `{id, label}`. `on_switch(id, on)` runs when the user toggles a switch, `on_button(id)` when they press a button. A call without `on_switch` or `on_button` keeps the ones given before, so a timer can refresh `status` alone; `false` removes one. A switch or button with no handler logs a warning. |
 | `bricolo.ui.clear_tile()` | `true` | Removes the tile. |
-| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=}}}` | `true` | Sets or replaces this script's widget in the hub's Widgets view: display only, up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set; `gauges` is optional. Only for values worth a glance; controls go in the tile. |
+| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=, history=}}}` | `true` | Sets or replaces this script's widget, drawn on its card on the hub's Home and in its drawer: display only, up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set. With `history`, a list of up to 120 percentages, oldest first, a graph is drawn under the bar. `gauges` is optional. Only for values worth a glance; controls go in the tile. |
 | `bricolo.ui.clear_widget()` | `true` | Removes the widget. |
 | `bricolo.ui.show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=, on_review=}` | panel id | Shows a floating panel. `kind` is `"caption"`, `"toast"`, `"choice_list"` or `"review"`. `on_choice(index, label)` gets a 1-based index, or `nil, nil` when the user dismisses the list. `on_review(accepted, text)` gets the edited text. A review with `choices` shows them as buttons under the text; a press calls `on_review(false, text)`, then the review's `on_choice(index, label)`. |
 | `bricolo.ui.caption(text [, timeout_ms])` / `bricolo.ui.toast(text [, timeout_ms])` | panel id | Shortcuts for `show_panel`. A toast hides after 4 seconds unless `timeout_ms` says otherwise. |
