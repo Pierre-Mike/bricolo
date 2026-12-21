@@ -46,13 +46,18 @@ impl Remote {
         };
         let attempt = async {
             let (mut send, mut recv) = self.conn.open_bi().await.map_err(|_| self.lost())?;
-            send_value(&mut send, &header)
-                .await
-                .map_err(|_| self.lost())?;
-            write_frame(&mut send, &args)
-                .await
-                .map_err(|_| self.lost())?;
-            send.finish();
+            // A peer that refuses the call answers after the header and
+            // stops reading, which can fail the write of the arguments. Its
+            // answer is still on the way, so read it either way: only no
+            // answer at all makes the call `unavailable`.
+            let wrote = async {
+                send_value(&mut send, &header).await?;
+                write_frame(&mut send, &args).await
+            }
+            .await;
+            if wrote.is_ok() {
+                send.finish();
+            }
             let response: Response = recv_value(&mut recv, MAX_CALL_FRAME)
                 .await
                 .map_err(|_| self.lost())?;

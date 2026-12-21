@@ -279,6 +279,17 @@ async fn a_call_outside_the_allow_list_is_denied() {
         speech.transcribe(&caller(), vec![1, 2], "wav".into()).await,
         Err(CallError::Denied)
     );
+    // The peer refuses after the header and stops reading, which can stop
+    // the caller mid-way through large arguments. The answer is still
+    // `denied`, every time.
+    for _ in 0..5 {
+        assert_eq!(
+            speech
+                .transcribe(&caller(), vec![0; 4 << 20], "wav".into())
+                .await,
+            Err(CallError::Denied)
+        );
+    }
     let any = Caller {
         plugin: "test".into(),
         disk: vec![DiskGrant {
