@@ -442,6 +442,24 @@ def route(funnel, method, path, body):
     return 404, json_error("no such endpoint: " + target)
 
 
+def refused(headers, port):
+    """Why a request is not answered, or None. Any web page the user visits
+    can send requests to 127.0.0.1, so the Host header must be this server's
+    loopback address (a page that got here through DNS rebinding sends its
+    own name), and a request the browser marks as coming from another site,
+    with Origin or Sec-Fetch-Site, is refused. The node, curl and scripts
+    send neither header."""
+    names = ("127.0.0.1", "localhost", "[::1]")
+    if (headers.get("Host") or "").lower() not in [f"{n}:{port}" for n in names]:
+        return "loopback only: the Host header is not this sidecar's address"
+    origin = headers.get("Origin")
+    if origin is not None and origin.lower() not in [f"http://{n}:{port}" for n in names]:
+        return "cross-site request refused"
+    if (headers.get("Sec-Fetch-Site") or "none").lower() not in ("same-origin", "none"):
+        return "cross-site request refused"
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     funnel = None  # set by main() or the tests
 
@@ -452,6 +470,8 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any()
 
     def handle_any(self):
+        if not self.allowed():
+            return
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY:
             self.reply(413, json_error("the body is larger than 64 KiB"))
@@ -463,6 +483,13 @@ class Handler(BaseHTTPRequestHandler):
             log("[funnel] request failed: %r", e)
             code, text = 500, json_error("%s: %s" % (type(e).__name__, e))
         self.reply(code, text)
+
+    def allowed(self):
+        why = refused(self.headers, self.server.server_address[1])
+        if why:
+            self.close_connection = True  # the body stays unread
+            self.reply(403, json_error(why))
+        return not why
 
     def reply(self, status, body, content_type="application/json"):
         data = body.encode("utf-8")
