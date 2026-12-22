@@ -362,12 +362,28 @@ pub fn grant_all(paths: &Paths, manifest: &Manifest) -> Result<()> {
 }
 
 /// Records the scripts in the lock, then writes them into `scripts/`,
-/// replacing files with the same path. Files an earlier version of the
-/// same bundle installed and this one lacks are removed. Returns the
-/// paths written.
+/// replacing files with the same path that no other bundle installed.
+/// Files an earlier version of the same bundle installed and this one
+/// lacks are removed. Returns the paths written.
+///
+/// Refuses, before it writes anything, a path that fails
+/// [`bundle::safe_path`] and a path another script bundle in the lock
+/// installed: that bundle would lose its file now, or when this one is
+/// uninstalled.
 pub fn apply_scripts(paths: &Paths, plan: &ScriptPlan) -> Result<Vec<PathBuf>> {
     let dir = paths.scripts_dir();
     let mut lock = Lock::load(&paths.lock_file())?;
+    for rel in plan.files.keys() {
+        if !bundle::safe_path(rel) {
+            return Err(bundle::unsafe_path(rel));
+        }
+        if let Some(owner) = owner_of(&lock, rel, &plan.name) {
+            return Err(Error::Invalid(format!(
+                "{rel} belongs to the scripts {owner}; run `bricolo uninstall {owner}` first, \
+                 or rename the file"
+            )));
+        }
+    }
     let old = lock.scripts.insert(
         plan.name.clone(),
         ScriptEntry {
@@ -379,7 +395,10 @@ pub fn apply_scripts(paths: &Paths, plan: &ScriptPlan) -> Result<Vec<PathBuf>> {
     );
     lock.save(&paths.lock_file())?;
     for gone in old.iter().flat_map(|e| &e.files) {
-        if !plan.files.contains_key(gone) && bundle::safe_path(gone) {
+        if !plan.files.keys().any(|kept| same_file(kept, gone))
+            && bundle::safe_path(gone)
+            && owner_of(&lock, gone, &plan.name).is_none()
+        {
             let _ = std::fs::remove_file(dir.join(gone));
         }
     }
@@ -390,6 +409,22 @@ pub fn apply_scripts(paths: &Paths, plan: &ScriptPlan) -> Result<Vec<PathBuf>> {
         written.push(path);
     }
     Ok(written)
+}
+
+/// Whether two paths in `scripts/` name one file. macOS and Windows ignore
+/// case, and a bundle installs on any of them, so this does too.
+fn same_file(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The script bundle other than `except` whose lock entry lists `rel`.
+fn owner_of<'a>(lock: &'a Lock, rel: &str, except: &str) -> Option<&'a str> {
+    lock.scripts
+        .iter()
+        .find(|(name, entry)| {
+            name.as_str() != except && entry.files.iter().any(|f| same_file(f, rel))
+        })
+        .map(|(name, _)| name.as_str())
 }
 
 /// Removes the plugin folder, its lock entry and its grants. Its data
@@ -413,8 +448,8 @@ pub fn uninstall(paths: &Paths, name: &str) -> Result<bool> {
 }
 
 /// Removes the files `bricolo install` wrote for the script bundle `name`, and
-/// its lock entry. Returns the files removed, or None if no bundle has
-/// that name.
+/// its lock entry. A file another bundle's entry lists too stays. Returns
+/// the files removed, or None if no bundle has that name.
 pub fn uninstall_scripts(paths: &Paths, name: &str) -> Result<Option<Vec<String>>> {
     let mut lock = Lock::load(&paths.lock_file())?;
     let Some(entry) = lock.scripts.remove(name) else {
@@ -425,7 +460,167 @@ pub fn uninstall_scripts(paths: &Paths, name: &str) -> Result<Option<Vec<String>
     let removed = entry
         .files
         .into_iter()
-        .filter(|rel| bundle::safe_path(rel) && std::fs::remove_file(dir.join(rel)).is_ok())
+        .filter(|rel| {
+            bundle::safe_path(rel)
+                && owner_of(&lock, rel, name).is_none()
+                && std::fs::remove_file(dir.join(rel)).is_ok()
+        })
         .collect();
     Ok(Some(removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(name: &str, version: &str, files: &[(&str, &str)]) -> ScriptPlan {
+        let files: Files = files
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+            .collect();
+        ScriptPlan {
+            name: name.into(),
+            version: version.into(),
+            source: format!("github:me/{name}@{version}"),
+            sha256: bundle::content_hash(&files),
+            scripts: bundle::script_names(&files).unwrap_or_default(),
+            files,
+        }
+    }
+
+    fn home() -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+        (dir, paths)
+    }
+
+    fn read(paths: &Paths, rel: &str) -> Option<String> {
+        std::fs::read_to_string(paths.scripts_dir().join(rel)).ok()
+    }
+
+    #[test]
+    fn a_bundle_cannot_take_a_file_of_another_bundle() {
+        let (_dir, paths) = home();
+        apply_scripts(
+            &paths,
+            &plan("a", "v1", &[("a.lua", "a"), ("lib/x.lua", "from a")]),
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(paths.lock_file()).unwrap();
+
+        let b = plan("b", "v1", &[("b.lua", "b"), ("lib/x.lua", "from b")]);
+        let err = apply_scripts(&paths, &b).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains("lib/x.lua belongs to the scripts a"),
+            "{err}"
+        );
+        // Nothing of b was written, and the lock is as it was.
+        assert_eq!(read(&paths, "lib/x.lua").as_deref(), Some("from a"));
+        assert_eq!(read(&paths, "b.lua"), None);
+        assert_eq!(std::fs::read_to_string(paths.lock_file()).unwrap(), before);
+        assert!(uninstall_scripts(&paths, "b").unwrap().is_none());
+
+        // The same file under another case is one file on macOS and Windows.
+        let b = plan("b", "v1", &[("b.lua", "b"), ("Lib/X.lua", "from b")]);
+        assert!(apply_scripts(&paths, &b).is_err());
+
+        // Without the shared file b installs, and removing it leaves a whole.
+        let b = plan("b", "v1", &[("b.lua", "b"), ("lib/y.lua", "from b")]);
+        apply_scripts(&paths, &b).unwrap();
+        let removed = uninstall_scripts(&paths, "b").unwrap().unwrap();
+        assert_eq!(removed, ["b.lua", "lib/y.lua"]);
+        assert_eq!(read(&paths, "a.lua").as_deref(), Some("a"));
+        assert_eq!(read(&paths, "lib/x.lua").as_deref(), Some("from a"));
+        assert_eq!(read(&paths, "b.lua"), None);
+    }
+
+    #[test]
+    fn a_bundle_updates_over_itself_and_drops_old_files() {
+        let (_dir, paths) = home();
+        let v1 = plan(
+            "a",
+            "v1",
+            &[("a.lua", "1"), ("lib/x.lua", "1"), ("lib/old.lua", "1")],
+        );
+        apply_scripts(&paths, &v1).unwrap();
+        // The same version again, as `bricolo install` on an installed bundle does.
+        apply_scripts(&paths, &v1).unwrap();
+        let v2 = plan(
+            "a",
+            "v2",
+            &[("a.lua", "2"), ("lib/x.lua", "2"), ("lib/new.lua", "2")],
+        );
+        apply_scripts(&paths, &v2).unwrap();
+        assert_eq!(read(&paths, "a.lua").as_deref(), Some("2"));
+        assert_eq!(read(&paths, "lib/x.lua").as_deref(), Some("2"));
+        assert_eq!(read(&paths, "lib/new.lua").as_deref(), Some("2"));
+        assert_eq!(read(&paths, "lib/old.lua"), None);
+        let lock = Lock::load(&paths.lock_file()).unwrap();
+        assert_eq!(lock.scripts["a"].version, "v2");
+        assert_eq!(
+            lock.scripts["a"].files,
+            ["a.lua", "lib/new.lua", "lib/x.lua"]
+        );
+        // A file the old version dropped is free for another bundle.
+        apply_scripts(
+            &paths,
+            &plan("b", "v1", &[("b.lua", "b"), ("lib/old.lua", "b")]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_bundle_replaces_a_script_written_by_hand() {
+        let (_dir, paths) = home();
+        std::fs::create_dir_all(paths.scripts_dir()).unwrap();
+        std::fs::write(paths.scripts_dir().join("a.lua"), "mine").unwrap();
+        std::fs::write(paths.scripts_dir().join("own.lua"), "mine").unwrap();
+        apply_scripts(&paths, &plan("a", "v1", &[("a.lua", "theirs")])).unwrap();
+        assert_eq!(read(&paths, "a.lua").as_deref(), Some("theirs"));
+        assert_eq!(uninstall_scripts(&paths, "a").unwrap().unwrap(), ["a.lua"]);
+        assert_eq!(read(&paths, "own.lua").as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn uninstall_keeps_a_file_two_lock_entries_list() {
+        // A lock written before installs refused shared files.
+        let (_dir, paths) = home();
+        apply_scripts(
+            &paths,
+            &plan("a", "v1", &[("a.lua", "a"), ("lib/x.lua", "x")]),
+        )
+        .unwrap();
+        let mut lock = Lock::load(&paths.lock_file()).unwrap();
+        let mut b = lock.scripts["a"].clone();
+        b.files = vec!["b.lua".into(), "lib/x.lua".into()];
+        lock.scripts.insert("b".into(), b);
+        lock.save(&paths.lock_file()).unwrap();
+        std::fs::write(paths.scripts_dir().join("b.lua"), "b").unwrap();
+
+        assert_eq!(uninstall_scripts(&paths, "b").unwrap().unwrap(), ["b.lua"]);
+        assert_eq!(read(&paths, "lib/x.lua").as_deref(), Some("x"));
+        // An update of a that drops the file may remove it now.
+        apply_scripts(&paths, &plan("a", "v2", &[("a.lua", "a")])).unwrap();
+        assert_eq!(read(&paths, "lib/x.lua"), None);
+    }
+
+    #[test]
+    fn scripts_with_an_unsafe_path_are_refused() {
+        let (dir, paths) = home();
+        let outside = dir.path().join("evil.lua");
+        for bad in [
+            "../../evil.lua".to_string(),
+            outside.to_string_lossy().into_owned(),
+            "C:/Users/x/evil.lua".to_string(),
+        ] {
+            let mut p = plan("a", "v1", &[("a.lua", "a")]);
+            p.files.insert(bad.clone(), b"x".to_vec());
+            assert!(apply_scripts(&paths, &p).is_err(), "{bad}");
+        }
+        assert!(!outside.exists());
+        assert_eq!(read(&paths, "a.lua"), None);
+        assert!(!paths.lock_file().exists());
+    }
 }
