@@ -782,7 +782,8 @@ Updates:
 
 - `bricolo update` compares the locked tag with the latest release. Tags compare as dotted numbers after an optional `v`; other tags count as newer when they differ. Path sources are skipped.
 - For a plugin it prints the capabilities added and removed. When the new version asks for something not granted, it asks (or takes `-y`). Without approval it still writes the new files and lock entry but leaves `permissions.toml` alone, so the node refuses to start the new version: it stays off, as Decision 5 asks. A running node keeps the old version, because a reload whose checks fail keeps the old one (Decision 6). `bricolo update <name> -y` later grants what the installed version asks for.
-- Script bundles update without a capability question; `bricolo update` prints the scripts warning and the changed files.
+- Script bundles have no capabilities to ask about, and they run outside the sandbox, so `bricolo update` prints the scripts warning and the changed files, then asks before it writes them (or takes `-y`). Without a yes the installed version stays.
+- An entry is only ever replaced by a package of its own kind. If the newer release holds a script bundle under an installed plugin's name (or the other way round), `bricolo update` refuses it; `--from-lock` picks by kind the same way. A plugin can therefore never turn into unsandboxed Lua through an update.
 
 Scripts:
 
