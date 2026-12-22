@@ -36,7 +36,9 @@ pub use datagram::DatagramHandler;
 pub use error::MeshError;
 pub use iroh::{EndpointId, SecretKey};
 pub use media::{FrameReceiver, FrameSender, MediaStream, StreamHandler};
-pub use mesh::{LinkState, Mesh, MeshConfig, MeshStatus, PeerStatus, TransportConfig};
+pub use mesh::{
+    LinkState, Mesh, MeshConfig, MeshStatus, PeerStatus, SERVED_DEADLINE_FACTOR, TransportConfig,
+};
 pub use peers::{Peer, PeerList};
 pub use sharing::PluginStore;
 pub use transport::iroh::IrohConfig;

@@ -32,6 +32,13 @@ use crate::wire::ALPN;
 /// go out every 5 seconds, so only a vanished peer hits it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Streams one peer may have open to this node at a time, on one
+/// connection. Each call, media stream and stream-carried datagram takes
+/// one for as long as it lasts. A peer that reaches the limit waits to
+/// open the next, so calls queue; none fails. The tests' busiest peer
+/// holds a few at once, and the MCP gateway one per tool call in flight.
+pub(crate) const MAX_INCOMING_STREAMS: u32 = 128;
+
 /// The close reason sent to a key that is not in `peers.toml`.
 pub(crate) const REFUSED_REASON: &str = "not in peers.toml";
 
@@ -115,8 +122,8 @@ pub(crate) struct QuicEndpoint {
 }
 
 impl QuicEndpoint {
-    /// Finishes the builder with the key, ALPN, trust hook and idle
-    /// timeout, binds `bind` (all interfaces on a free port when empty) and
+    /// Finishes the builder with the key, ALPN, trust hook, idle timeout
+    /// and stream limits, binds `bind` (all interfaces on a free port when empty) and
     /// starts accepting.
     pub(crate) async fn bind(
         kind: TransportKind,
@@ -157,6 +164,9 @@ impl QuicEndpoint {
             .transport_config(
                 QuicTransportConfig::builder()
                     .max_idle_timeout(Some(idle))
+                    .max_concurrent_bidi_streams(VarInt::from_u32(MAX_INCOMING_STREAMS))
+                    // The mesh opens no unidirectional streams.
+                    .max_concurrent_uni_streams(VarInt::from_u32(0))
                     .build(),
             );
         if !bind.is_empty() {
