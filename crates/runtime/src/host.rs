@@ -49,14 +49,75 @@ pub struct HostState {
     /// Epoch ticks granted again after each awaited host call, so time
     /// spent waiting on a provider does not count against the plugin.
     pub budget_ticks: u64,
+    pub memory: MemoryCap,
     wasi: WasiCtx,
     table: ResourceTable,
+}
+
+/// How many elements one table may hold. Far above what a component
+/// needs; it keeps a table from standing in for the memory it can't have.
+const MAX_TABLE_ELEMENTS: usize = 1 << 20;
+
+/// Caps the memory of one plugin: the sum over every linear memory in its
+/// store, so a component with several memories gets one allowance.
+pub struct MemoryCap {
+    limit: usize,
+    used: usize,
+    refused: bool,
+}
+
+impl MemoryCap {
+    pub fn new(limit_mb: u64) -> Self {
+        Self {
+            limit: usize::try_from(limit_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX),
+            used: 0,
+            refused: false,
+        }
+    }
+
+    /// True when a memory was refused since the last call. The guest
+    /// usually traps right after, with nothing in the trap that says why.
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
+    }
+}
+
+impl wasmtime::ResourceLimiter for MemoryCap {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let wanted = self.used.saturating_sub(current).saturating_add(desired);
+        if wanted > self.limit {
+            self.refused = true;
+            return Ok(false);
+        }
+        self.used = wanted;
+        Ok(true)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= MAX_TABLE_ELEMENTS)
+    }
 }
 
 impl HostState {
     /// WASI sees only the plugin's data folder, mounted at `/data`. No
     /// sockets, no environment, no inherited stdio.
-    pub fn new(caller: Caller, providers: Providers, data_dir: &Path, budget_ticks: u64) -> Self {
+    pub fn new(
+        caller: Caller,
+        providers: Providers,
+        data_dir: &Path,
+        budget_ticks: u64,
+        memory_mb: u64,
+    ) -> Self {
         let mut wasi = WasiCtx::builder();
         if let Err(e) = wasi.preopened_dir(data_dir, "/data", FsPerms::ReadWrite) {
             tracing::warn!(plugin = %caller.plugin, "cannot mount {}: {e:#}", data_dir.display());
@@ -65,6 +126,7 @@ impl HostState {
             caller,
             providers,
             budget_ticks,
+            memory: MemoryCap::new(memory_mb),
             wasi: wasi.build(),
             table: ResourceTable::new(),
         }

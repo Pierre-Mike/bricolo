@@ -1,7 +1,8 @@
 //! Test fixture driven by `hotkey(id)` events:
 //! - `spin` loops forever, to hit the deadline;
 //! - `trap` traps;
-//! - `read:<path>` reads a file through `disk` and logs the outcome.
+//! - `read:<path>` reads a file through `disk` and logs the outcome;
+//! - `alloc:<n>` takes and keeps `n` MiB of memory, then logs it.
 
 // The generated `event` bindings take more than seven arguments.
 #![allow(clippy::too_many_arguments)]
@@ -39,6 +40,12 @@ impl Guest for Probe {
                 Err(e) => format!("{e:?}"),
             };
             log::write(Level::Info, &format!("read {path}: {outcome}"));
+        } else if let Some(mb) = id.strip_prefix("alloc:") {
+            let mb: usize = mb.parse().unwrap_or(0);
+            // Written to, so the pages are real, and leaked, so they stay.
+            let block = vec![1u8; mb << 20];
+            std::hint::black_box(Box::leak(block.into_boxed_slice()));
+            log::write(Level::Info, &format!("allocated {mb} MiB"));
         }
     }
 

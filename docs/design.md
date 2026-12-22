@@ -380,6 +380,8 @@ Calls take no deadline argument yet. The router gives each target `timeout_secs`
 
 `node.toml` sets `[runtime] event_budget_ms` (default 500) and `init_budget_ms` (default 2000). The spike used 100 ms. Under heavy parallel test load, a trivial event overran 100 ms of wall time and triggered a restart, so the default is now 500 ms.
 
+`[runtime] memory_mb` (default 256, the same as a script's limit) caps the memory one plugin holds, summed over every linear memory of its component (`MemoryCap` in `crates/runtime/src/host.rs`, a Wasmtime `ResourceLimiter`). A request past the cap is refused; a Rust guest then aborts, so the node reads the refusal from the store and reports `ran past its N MiB memory limit`. It counts as a failure like any trap: restart once, then off. A table may hold up to about a million elements.
+
 ### Files
 
 - `plugin.toml` has `name`, `version`, `description`, `imports`, `permissions`, `wasm`, `[settings]` and `[settings_ui.<key>]` (label, help, choices, advanced, hidden: how the hub's Settings tab shows a setting; each must name a key of `[settings]`). `imports` lists standard library interfaces (`"log"`) or another plugin's interface (`"voice/inbox"`). `permissions` lists extra grants such as `"disk:~/Notes"` and `"disk:read:~/Documents"`. `wasm` is the build output path, read only by `bricolo install`.
