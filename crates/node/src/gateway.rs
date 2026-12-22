@@ -13,6 +13,7 @@
 //! grants = ["disk:~/Notes"]   # disk grants for calls on this node
 //! shell = ["/usr/bin/xterm"]  # programs virtual-screen.launch may start
 //! origins = []                # browser origins allowed over HTTP
+//! http_destructive = false    # true lets HTTP clients run destructive methods
 //! ```
 
 use std::collections::HashMap;
@@ -64,6 +65,11 @@ pub struct McpConfig {
     pub shell: Vec<String>,
     #[serde(default)]
     pub origins: Vec<String>,
+    /// Whether clients of the HTTP gateway may run the methods the
+    /// catalog marks destructive. `bricolo mcp` over the control socket
+    /// always may: only this user reaches it.
+    #[serde(default)]
+    pub http_destructive: bool,
 }
 
 fn yes() -> bool {
@@ -163,6 +169,7 @@ pub async fn start(
         let access = Access {
             token,
             origins: config.origins,
+            destructive: config.http_destructive,
         };
         let s = server.clone();
         tasks.push(tokio::spawn(async move {
@@ -170,7 +177,17 @@ pub async fn start(
                 tracing::error!("the MCP HTTP gateway stopped: {e}");
             }
         }));
-        tracing::info!(%bound, "MCP gateway listening over HTTP");
+        tracing::info!(
+            %bound,
+            destructive = config.http_destructive,
+            "MCP gateway listening over HTTP"
+        );
+        if !bound.ip().is_loopback() {
+            tracing::warn!(
+                %bound,
+                "[mcp] listen is not a loopback address: the MCP token travels over plain HTTP, and anyone on the network can read it; bind 127.0.0.1 and put a tunnel with TLS in front"
+            );
+        }
         http = Some(bound);
     }
     Ok(Some(Gateway {
@@ -319,6 +336,7 @@ mod tests {
         assert!(c.enabled);
         assert_eq!(c.allow, ["*"]);
         assert!(c.listen.is_none());
+        assert!(!c.http_destructive, "HTTP refuses destructive methods");
 
         let table: toml::Table = toml::from_str(
             r#"
@@ -326,6 +344,7 @@ mod tests {
             deny = ["*.disk.write"]
             grants = ["disk:~/Notes"]
             shell = ["/usr/bin/xterm"]
+            http_destructive = true
             "#,
         )
         .unwrap();
@@ -333,6 +352,7 @@ mod tests {
         assert_eq!(c.listen, Some("127.0.0.1:8790".parse().unwrap()));
         assert_eq!(c.deny, ["*.disk.write"]);
         assert_eq!(c.shell, ["/usr/bin/xterm"]);
+        assert!(c.http_destructive);
 
         let bad: toml::Table = toml::from_str("listn = 1").unwrap();
         assert!(McpConfig::from_table(&bad).is_err());
