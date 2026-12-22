@@ -613,7 +613,7 @@ mod tests {
         for bad in [
             "../../evil.lua".to_string(),
             outside.to_string_lossy().into_owned(),
-            "C:/Users/x/evil.lua".to_string(),
+            "C:/Users/me/evil.lua".to_string(),
         ] {
             let mut p = plan("a", "v1", &[("a.lua", "a")]);
             p.files.insert(bad.clone(), b"x".to_vec());

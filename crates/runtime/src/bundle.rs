@@ -318,7 +318,7 @@ mod tests {
             ("a//x.lua", false),
             ("a/", false),
             // Windows drives, streams and separators.
-            ("C:/Users/x/evil.lua", false),
+            ("C:/Users/me/evil.lua", false),
             ("C:evil.lua", false),
             ("c:\\evil.lua", false),
             ("lib/x.lua:stream", false),
@@ -364,7 +364,7 @@ mod tests {
     fn unpack_refuses_a_windows_drive_path() {
         // `pack` refuses the path, so build the archive by hand.
         let mut header = tar::Header::new_gnu();
-        let name = b"C:/Users/x/evil.lua";
+        let name = b"C:/Users/me/evil.lua";
         header.as_old_mut().name[..name.len()].copy_from_slice(name);
         header.set_size(1);
         header.set_entry_type(tar::EntryType::Regular);
@@ -375,7 +375,7 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut gz, &raw).unwrap();
         let err = unpack(&gz.finish().unwrap()).unwrap_err();
-        assert!(err.to_string().contains("C:/Users/x/evil.lua"), "{err}");
+        assert!(err.to_string().contains("C:/Users/me/evil.lua"), "{err}");
     }
 
     #[test]
