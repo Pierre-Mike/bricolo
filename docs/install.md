@@ -15,7 +15,7 @@ bricolo.app                     com.pierre-mike.bricolo
     └── Contents/MacOS/bricolo                the node; the LaunchAgent runs `bricolo run`
 ```
 
-- The app is an agent app (`LSUIElement`): a menu bar item and no Dock icon. Its Info.plist comes from `tauri.conf.json` merged with `crates/ui/Info.plist`, which adds the usage strings macOS shows when a plugin first asks for the microphone, the camera or control of another app.
+- The app is an agent app (`LSUIElement`): a menu bar item and no Dock icon. Its Info.plist comes from `tauri.conf.json` merged with `crates/ui/Info.plist`, which adds the usage strings macOS shows when a plugin first asks for the microphone, the camera, the sound of other apps or control of another app.
 - `bricolo` sits in a helper app with its own bundle id. In an earlier layout it sat in `Contents/MacOS` next to `bricolo-ui`. The running node then counted as the app for LaunchServices, so opening bricolo.app brought the node forward and never started the hub. The helper's Info.plist is `crates/node/Info.plist`, which `build.rs` also embeds in every `bricolo` binary built on macOS.
 - The hub's Start node and `bricolo service install --app` find `bricolo` in the helper.
 
@@ -88,6 +88,7 @@ The node runs from the helper app, so macOS lists it as "bricolo node". Open Sys
 | Microphone | the microphone capability. macOS asks the first time a plugin records |
 | Camera | the `camera` capability |
 | Screen Recording | the `screen` capability, and the screenshots `accessibility.snapshot` takes when asked |
+| System Audio Recording, listed under Screen & System Audio Recording | the `sound-mixer` app, whose sidecar changes the volume of other apps. macOS asks the first time you change one. `bricolo permissions` does not list this grant, because macOS has no public call that reads it ([sound-mixer](../apps/sound-mixer/README.md#permission)) |
 | Automation | `scripting` (AppleScript, JavaScript for Automation), `device.set-dark-mode`, and any plugin or script that drives another app through Apple Events. macOS asks once per app |
 
 `bricolo permissions` prints what the running node holds, Microphone, Camera and Screen Recording included, and under `used_by` the capabilities each grant serves. `bricolo permissions --request` has the node ask macOS for what is missing of Accessibility and Input Monitoring, which lists "bricolo node" in those settings and shows each prompt once, then opens the settings panes; turn the entries on there. The first `keyboard` call that macOS refuses asks too. The hub's Library view shows the same grants, with Ask and Revoke… buttons for each ([ui.md](ui.md#the-library)).
