@@ -34,7 +34,7 @@ import Testing
     @Test func answersHealthAndApps() async {
         #expect(text(await get("/health")) == #"{"capture":"unknown","ready":true}"#)
         #expect(apps(await get("/apps")).map { $0["volume"] as? Int } == [100, 100])
-        #expect(text(await get("/apps?format=lines")) == "unknown\na\t100\t0\ta\nb c\t100\t0\tb c\n")
+        #expect(text(await get("/apps?format=lines")) == "unknown\na\t100\t0\ta\t\nb c\t100\t0\tb c\t\n")
         #expect(await get("/nope").status == 404)
     }
 

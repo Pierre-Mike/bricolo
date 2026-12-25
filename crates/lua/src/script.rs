@@ -21,7 +21,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::clock::{Clock, budgeted};
 use crate::sandbox::{self, CALLBACKS};
 use crate::stdlib::{
-    self, UI_BUTTON, UI_REVIEW_CHOICE, UI_REVIEW_PANEL, UI_SWITCH, ui_choices_key, ui_panel_key,
+    self, UI_BUTTON, UI_REVIEW_CHOICE, UI_REVIEW_PANEL, UI_SLIDER, UI_SWITCH, ui_choices_key,
+    ui_panel_key,
 };
 use crate::tier::Limits;
 
@@ -201,7 +202,7 @@ impl Live {
     }
 }
 
-/// `on_switch(id, on)`, `on_button(id)`, `on_choice(index, label)` with a
+/// `on_switch(id, on)`, `on_button(id)`, `on_slider(id, value, muted)`, `on_choice(index, label)` with a
 /// 1-based index (nil, nil when dismissed), `on_review(accepted, text)`. A
 /// panel's callbacks go once it is answered. A button under a review's text
 /// arrives as a cancelled review, then a choice for the same panel, which
@@ -217,9 +218,10 @@ fn ui_callback(
         callbacks.set(ui_panel_key(id), Nil)?;
         Ok(func)
     };
-    // A tile event with nowhere to go says so, instead of a switch that
+    // A tile or widget event with nowhere to go says so, instead of a switch that
     // flips in the hub while the script never hears of it.
     let handler = |key: &str, name: &str, what: &str, id: &str| -> mlua::Result<Option<Function>> {
+        let place = if key == UI_SLIDER { "widget" } else { "tile" };
         let func: Option<Function> = callbacks.get(key)?;
         if func.is_none() {
             // In the script's own log, so its Health tab shows it.
@@ -227,7 +229,7 @@ fn ui_callback(
                 &ctx.caller.plugin,
                 Level::Warn,
                 &format!(
-                    "{what} {id} used, but the tile has no {name}: pass one to bricolo.ui.set_tile"
+                    "{what} {id} used, but the {place} has no {name}: pass one to bricolo.ui.set_{place}"
                 ),
             );
         }
@@ -241,6 +243,10 @@ fn ui_callback(
         UiEvent::Button { id } => (
             handler(UI_BUTTON, "on_button", "button", id)?,
             id.as_str().into_lua_multi(lua)?,
+        ),
+        UiEvent::Slider { id, value, muted } => (
+            handler(UI_SLIDER, "on_slider", "slider", id)?,
+            (id.as_str(), *value, *muted).into_lua_multi(lua)?,
         ),
         UiEvent::Choice { panel, index } => {
             let choices: Option<Table> = callbacks.get(ui_choices_key(panel))?;

@@ -106,7 +106,7 @@ const WANTS: &[(&str, &str)] = &[
     ("Launch apps, list running ones, the app in front", "`app`"),
     ("Show a system notification", "`notify`"),
     (
-        "Show a toast, a caption, a pick list, an edit box, controls (switches and buttons), a widget with values worth a glance",
+        "Show a toast, a caption, a pick list, an edit box, controls (switches and buttons), a widget with values worth a glance (and sliders, in Lua)",
         "`ui` (drawn by the hub, `bricolo-ui`)",
     ),
     (

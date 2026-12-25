@@ -188,6 +188,15 @@
       timers: 0,
       hotkeys: { h1: "ctrl+alt+c" },
     },
+    { name: "sound_mixer", state: "running", error: null, restarts: 0, timers: 1, hotkeys: {} },
+  ];
+
+  // The sliders of sound_mixer's widget.
+  const mixer = [
+    { id: "com.apple.Music", label: "Music", value: 40, muted: false },
+    { id: "com.google.Chrome", label: "Google Chrome", value: 100, muted: false },
+    { id: "us.zoom.xos", label: "zoom.us", value: 80, muted: true },
+    { id: "com.apple.Safari", label: "Safari", value: 65, muted: false, note: "At normal volume: only silence arrives from it" },
   ];
 
   const sidecars = [
@@ -477,6 +486,7 @@
     cities,
     citiesOn,
     noiseColors,
+    mixer,
     panels,
     grants,
     capabilities,

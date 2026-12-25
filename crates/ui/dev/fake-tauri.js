@@ -87,6 +87,7 @@
     cities: new Set(F.citiesOn),
     dictation: { review: true, pause_media: true, recording: params.get("recording") === "1" },
     mac: { battery: 87, charging: true },
+    mixer: copy(F.mixer),
   };
   const panels = [];
   let seq = 1;
@@ -190,6 +191,16 @@
           ...F.noiseColors.map(([id, l]) => ({ id, label: `${id === n.color ? "● " : ""}${l}` })),
         ],
       };
+    }
+    if (findScript("sound_mixer")?.state === "running") {
+      const m = apps.mixer;
+      tiles["sound_mixer.lua"] = {
+        title: "Sound mixer",
+        status_text: `${m.length} apps playing`,
+        switches: [{ id: "mute", label: "Mute all", on: m.every((s) => s.muted) }],
+        buttons: [{ id: "reset", label: "Reset" }],
+      };
+      widgets["sound_mixer.lua"] = { title: "Sound mixer", sliders: copy(m), rows: [] };
     }
     if (running("noseguard")) {
       tiles.noseguard = {
@@ -403,6 +414,8 @@
       log(who, "info", on ? `playing noise_${apps.noise.color}.wav` : "stopped");
     } else if (who === "dictation") {
       apps.dictation[id] = on;
+    } else if (who === "sound_mixer.lua") {
+      for (const s of apps.mixer) s.muted = on;
     }
   }
 
@@ -416,6 +429,8 @@
     } else if (who === "voice-agent" && id === "voice") {
       showPanel(who, "choice-list");
       log(who, "debug", "showing 11 voices");
+    } else if (who === "sound_mixer.lua") {
+      for (const s of apps.mixer) Object.assign(s, { value: 100, muted: false });
     } else if (who === "voice-agent" && id === "restart") {
       log(who, "warn", "restarting the daemon on 127.0.0.1:8792");
     } else if (who === "dictation" && id === "rewrite") {
@@ -558,6 +573,10 @@
         } else if (a.kind === "button") {
           if (!ui.tiles[a.owner]?.buttons.some((b) => b.id === a.id)) return { error: `${a.owner} has no button ${a.id}` };
           onButton(a.owner, a.id);
+        } else if (a.kind === "slider") {
+          const s = ui.widgets[a.owner]?.sliders?.find((x) => x.id === a.id);
+          if (!s) return { error: `${a.owner} has no slider ${a.id}` };
+          Object.assign(apps.mixer.find((x) => x.id === a.id), { value: a.value ?? s.value, muted: a.muted ?? s.muted });
         } else if (a.kind === "choice" || a.kind === "review") {
           const kind = a.kind === "choice" ? "choice-list" : "review";
           const i = panels.findIndex((p) => p.id === a.panel && p.kind === kind);

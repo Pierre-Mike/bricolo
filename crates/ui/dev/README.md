@@ -10,7 +10,7 @@ Then open http://localhost:8770/dev/hub.html, or a panel at http://localhost:877
 
 | File | What it does |
 |---|---|
-| `fixtures.js` | The data: 8 plugins and 2 scripts from `apps/` and `examples/apps`, their tiles, widgets, settings and hotkeys, 3 sidecars, 2 mesh peers, the macOS grants and the capability catalog, and what each source writes to the log |
+| `fixtures.js` | The data: 8 plugins and 3 scripts from `apps/` and `examples/apps`, their tiles, widgets, settings and hotkeys, 3 sidecars, 2 mesh peers, the macOS grants and the capability catalog, and what each source writes to the log |
 | `fake-tauri.js` | `window.__TAURI__`: the commands bricolo-ui registers (`snapshot`, `request`, `start_node`, `hide_hub`, `panel_current`, `dismiss_panel`), the node's answers to every request the hub sends, and the `node`, `status`, `ui`, `logs`, `log` and `panel` events |
 | `serve.py` | A standard-library server for `crates/ui` that sends `Cache-Control: no-store` |
 | `hub.html`, `panel.html` | Copies of `ui/index.html` and `ui/panel.html` that load the two scripts first and the real CSS and modules through `../ui/`. Keep their bodies the same as the originals |
@@ -19,7 +19,7 @@ Then open http://localhost:8770/dev/hub.html, or a panel at http://localhost:877
 
 Home lists four problems: noseguard is off because its sidecar does not answer, live_check.lua runs an old copy after a refused reload, the noseguard sidecar is unhealthy, and Input Monitoring is missing. tailscale-funnel is turned off, and dictation's chord was moved in the hub.
 
-The fake acts like a node. A new log line arrives every second or two, the world clock and battery move, and switches and buttons change the tiles. Turn off, Turn on, Reload, Restart, changing a shortcut and Save and reload change what the hub shows. A few examples:
+The fake acts like a node. A new log line arrives every second or two, the world clock and battery move, and switches, buttons and sliders change what the apps show. Turn off, Turn on, Reload, Restart, changing a shortcut and Save and reload change what the hub shows. A few examples:
 
 - Restart the noseguard sidecar, then reload the noseguard plugin: it starts.
 - Run dictation's first shortcut in its Shortcuts tab: the Recording badge shows. Run it again to stop.

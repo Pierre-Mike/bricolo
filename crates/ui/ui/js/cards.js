@@ -66,7 +66,7 @@ function homeCard(a) {
       main ? h("span", { class: "switch-label", title: main.label || main.id }, h("span", { class: "switch-text" }, main.label || main.id), cardSwitch(a, main, "home")) : null,
     ),
     statusLine(a),
-    a.widget && a.item.state !== "disabled" ? widgetBody(a.widget) : null,
+    a.widget && a.item.state !== "disabled" ? widgetBody(a.widget, a.owner, "home") : null,
     pinned.length
       ? h(
           "div",

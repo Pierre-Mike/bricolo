@@ -162,7 +162,7 @@ Bundles carry scripts and plugins, not sidecars. Commit the sidecar folder to th
 - One app per domain. Extend before you create.
 - Never edit the node: `crates/`, `wit/`, or another app unless the request is about it.
 - Bind hotkeys so a failure is logged and the app keeps running. A failed `init` turns a plugin off, and then `bricolo fire` can't reach it.
-- An app's switches, buttons and status line go in its tile (`set_tile`), which the hub draws in the app's card. Add a widget (`set_widget`) only for values worth a glance, like the time in other cities; most apps have none.
+- An app's switches, buttons and status line go in its tile (`set_tile`), which the hub draws in the app's card. Add a widget (`set_widget`) only for values worth a glance, like the time in other cities, or in a script for sliders, like a volume; most apps have none.
 - Plugins: match `on_event` with a `_ => {}` arm. Never block in a handler; capability calls are `async` and awaited.
 - Scripts: check `local v, err = bricolo.x.y()`, times are in milliseconds, and a module's top-level code can't make waiting calls.
 - Sidecars: bind `127.0.0.1` only, answer `GET /health`, answer errors with a 4xx or 5xx status and the reason as the body, and log to stdout or stderr. Load models once, not per request.

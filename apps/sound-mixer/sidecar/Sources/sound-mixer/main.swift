@@ -1,11 +1,11 @@
-// sound-mixer sidecar: a menu bar item with one volume per app, and an HTTP
-// API over the same mixer on 127.0.0.1:8808.
+// sound-mixer sidecar: one volume per app, over HTTP on 127.0.0.1:8808. The
+// sliders are in the hub, drawn by script/sound_mixer.lua.
 //
 //   GET  /health  -> JSON {ready, capture}
 //   GET  /apps    -> JSON {apps: [{id, name, volume, muted, error?}], capture}
 //                    for the apps that play now. ?format=lines: the capture
-//                    state, then id, volume, muted (1 or 0) and name per
-//                    line, separated by tabs
+//                    state, then id, volume, muted (1 or 0), name and error
+//                    (may be empty) per line, separated by tabs
 //   POST /apps    -> {"id": ..., "volume": 0 to 100, "muted": true}: sets one
 //                    app; volume or muted may be left out
 //   POST /mute    -> {"muted": true}: mutes or unmutes every app in the list
@@ -18,7 +18,6 @@
 // Binds 127.0.0.1 only, and refuses a Host header that is not loopback, any
 // Origin header, and a POST that is not application/json, so a web page cannot
 // use it.
-import AppKit
 import Foundation
 import MixerCore
 import TapEngine
@@ -36,11 +35,7 @@ let mixer = Mixer(engine: engine,
                   store: SettingsStore(url: URL(fileURLWithPath: folder).appendingPathComponent("volumes.json")))
 mixer.log = log
 
-let model = MixerModel()
-let host = MixerHost(mixer) { snapshot in
-    DispatchQueue.main.async { model.update(snapshot) }
-}
-model.host = host
+let host = MixerHost(mixer)
 
 // The node stops a sidecar with SIGTERM. The taps go first, though macOS also
 // removes them with the process.
@@ -61,11 +56,4 @@ engine.watch { event in
 }
 host.post { $0.refresh() }
 
-MainActor.assumeIsolated {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    let menuBar = MenuBar(model)
-    app.delegate = menuBar
-    // The app holds its delegate weakly.
-    withExtendedLifetime(menuBar) { app.run() }
-}
+withExtendedLifetime(signals) { dispatchMain() }
