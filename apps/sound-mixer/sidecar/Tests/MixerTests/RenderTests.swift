@@ -67,9 +67,21 @@ import Testing
         let r = make(audible: false)
         defer { sm_render_destroy(r) }
         #expect(run(r, [(2, [0, 0, 0, 0])], [(2, 2)]) == [[0, 0, 0, 0]])
-        #expect(!sm_render_heard(r))
+        #expect(!sm_render_take_heard(r))
         #expect(run(r, [(2, [0, 0, 0, 0.001])], [(2, 2)]) == [[0, 0, 0, 0]])
-        #expect(sm_render_heard(r))
+        #expect(sm_render_take_heard(r))
+        // Each look starts anew.
+        #expect(!sm_render_take_heard(r))
+    }
+
+    @Test func takesOverAtTheGainItWasGiven() {
+        let r = make(gain: 0.5, audible: false)
+        defer { sm_render_destroy(r) }
+        #expect(run(r, [(2, [1, 1])], [(2, 1)]) == [[0, 0]])
+        sm_render_set_audible(r, true)
+        #expect(run(r, [(2, [1, 1])], [(2, 1)]) == [[0.5, 0.5]])
+        sm_render_set_audible(r, false)
+        #expect(run(r, [(2, [1, 1])], [(2, 1)]) == [[0, 0]])
     }
 
     @Test func fillsWithSilenceWhatTheTapDoesNotSend() {

@@ -23,9 +23,11 @@ bricolo status        # scripts[]: sound_mixer "running"; sidecars[]: sound-mixe
 
 ## Permission
 
-macOS asks for System Audio Recording the first time you change a volume. The sidecar is a child of the node, so the entry to turn on under System Settings, Privacy & Security, Screen & System Audio Recording should be "bricolo node". macOS shows its recording indicator while the mixer changes an app's sound. Nothing is recorded or stored.
+macOS asks for System Audio Recording the first time you change a volume. The sidecar is a child of the node, so the entry to turn on under System Settings, Privacy & Security, Screen & System Audio Recording should be "bricolo node". macOS shows its recording indicator while the mixer reads an app, which for a muted app is as long as that app runs. Nothing is recorded or stored.
 
 There is no public call that tells whether the permission is there, and without it macOS delivers silence instead of an error. So the mixer first listens to an app without muting it. Only when sound has arrived does it take over that app's output. Until then apps play at their normal volume, and after 3 seconds of silence the menu shows a note with a button to the settings.
+
+If you take the permission away while the sidecar runs, a turned-down app is silent for about 5 seconds. Then the mixer lets go of it and shows the same note. An app you muted stays silent until you turn it up.
 
 If you start the sidecar from a terminal, macOS checks the terminal's permission instead of bricolo's, and most terminals can't ask for it.
 
@@ -40,6 +42,9 @@ By hand, after a change to the engine:
 
 1. Play music in one app and a video in a browser. Open the menu: both are listed, the browser once.
 2. Turn the music down, then mute it. The video doesn't change, and nothing clicks.
-3. Plug in or connect headphones while the music is turned down. It moves there at the same volume.
+3. Plug in or connect headphones while the music is turned down. It moves there at the same volume. Do it again with the music muted, and listen for a burst in the headphones.
 4. Run `bricolo sidecar stop sound-mixer`. The music is back at full volume at once. Start it again: the music is down again.
 5. Turn System Audio Recording off for "bricolo node", restart the node, and mute an app. It stays audible and the menu shows the note.
+6. With the permission on and an app turned down, turn the permission off. The app's normal sound is back within 10 seconds.
+7. Mute a browser that plays a video, then open a second tab with sound. Nothing comes through, and unmuting plays both tabs once, without an echo.
+8. Mute a chat app, wait a minute after its last sound, and let it play a notification. Nothing comes through. The Mac still goes to sleep by itself.

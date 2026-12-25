@@ -64,7 +64,7 @@ public final class MixerHost: @unchecked Sendable {
         let due = generation
         queue.asyncAfter(deadline: .now() + mixer.nextDelay) { [self] in
             guard due == generation, !stopped else { return }
-            mixer.refresh()
+            mixer.tick()
             schedule()
         }
     }

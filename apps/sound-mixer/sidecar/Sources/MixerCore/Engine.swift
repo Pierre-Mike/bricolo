@@ -37,7 +37,7 @@ public struct AppInfo: Equatable, Sendable {
 }
 
 public struct TapStatus: Equatable, Sendable {
-    /// A sample other than zero has arrived since the tap started.
+    /// A sample other than zero has arrived since the last look.
     public var heard: Bool
     /// The audio thread still calls.
     public var alive: Bool
@@ -57,7 +57,13 @@ public protocol MixerEngine: AnyObject {
     /// starting from full volume. With `muting` false the tap only listens and
     /// the app keeps its normal sound. A throw leaves nothing behind.
     func start(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws
+    /// Changes a running tap, and moves it to the default output if that is
+    /// another device now. The old tap works until the new state is in effect,
+    /// so the app's own sound does not come through in between, and the gain
+    /// goes on from where it is. A throw leaves the tap as it was.
+    func update(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws
     func setGain(_ id: String, _ gain: Float)
+    /// Looks at a tap, and starts the next look.
     func status(_ id: String) -> TapStatus
     /// Removes the tap, so the app's normal sound returns.
     func stop(_ id: String)

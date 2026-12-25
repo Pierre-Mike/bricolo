@@ -22,6 +22,15 @@ import Testing
         return m
     }
 
+    /// Lets time pass as `MixerHost` does.
+    func run(_ m: Mixer, seconds: Double) {
+        let end = clock.time + seconds
+        while clock.time < end {
+            clock.time += min(m.nextDelay, max(end - clock.time, 0.001))
+            m.tick()
+        }
+    }
+
     @Test func gainFollowsTheSlider() {
         #expect(AppSetting(volume: 100).gain == 1)
         #expect(AppSetting(volume: 50).gain == 0.25)
@@ -48,8 +57,8 @@ import Testing
         #expect(engine.taps["a"]?.gain == 0)
         try m.set("a", muted: false)
         #expect(engine.taps["a"]?.gain == 0.25)
-        // The first tap only listened, the second mutes. No other was started.
-        #expect(engine.starts == ["a", "a"])
+        // The tap only listened first. No other was started.
+        #expect(engine.starts == ["a"] && engine.stops.isEmpty)
     }
 
     @Test func leavesAnAppAudibleUntilSoundArrives() throws {
@@ -82,26 +91,56 @@ import Testing
         #expect(engine.taps.isEmpty)
     }
 
-    @Test func keepsTheTapThroughAShortGap() throws {
+    @Test func keepsTheTapOfATurnedDownAppForAWhile() throws {
         let m = try confirmed()
         engine.running = [player(1, "a", playing: false)]
-        clock.time += Mixer.linger - 1
+        clock.time += Mixer.linger
         m.refresh()
-        #expect(engine.taps["a"] != nil)
-        clock.time += 1
+        #expect(m.snapshot.apps.isEmpty && engine.taps["a"]?.gain == 0.25)
+        clock.time += Mixer.hold - Mixer.linger
         m.refresh()
-        #expect(engine.taps.isEmpty && m.snapshot.apps.isEmpty)
+        #expect(engine.taps.isEmpty)
         // Its volume is still known when it plays again.
         engine.running = [player(1, "a")]
         m.refresh()
         #expect(engine.taps["a"]?.gain == 0.25)
     }
 
+    @Test func keepsTheTapOfAMutedAppWhileItRuns() throws {
+        let m = try confirmed()
+        try m.set("a", muted: true)
+        engine.running = [player(1, "a", playing: false)]
+        clock.time += 3600
+        m.refresh()
+        #expect(engine.taps["a"] == .init(objects: [1], gain: 0, muting: true))
+        #expect(m.snapshot.apps.isEmpty && engine.stops.isEmpty)
+        engine.running = []
+        m.refresh()
+        #expect(engine.taps.isEmpty)
+    }
+
     @Test func tapsAgainWhenAnAppGetsAnotherProcess() throws {
         let m = try confirmed()
         engine.running.append(player(7, "a"))
         m.refresh()
-        #expect(engine.taps["a"]?.objects == [1, 7])
+        #expect(engine.taps["a"] == .init(objects: [1, 7], gain: 0.25, muting: true))
+        // Without a moment at full volume.
+        #expect(engine.stops.isEmpty)
+    }
+
+    @Test func keepsTheOldTapWhenTheChangeFails() throws {
+        let m = try confirmed()
+        engine.updates = []
+        engine.updateError = "no luck"
+        engine.running.append(player(7, "a"))
+        m.refresh()
+        try m.set("a", volume: 0)
+        #expect(engine.taps["a"] == .init(objects: [1], gain: 0, muting: true))
+        #expect(engine.updates == ["a"] && m.snapshot.apps.first?.error == "no luck")
+        engine.updateError = nil
+        clock.time += Mixer.retryAfter
+        m.refresh()
+        #expect(engine.taps["a"]?.objects == [1, 7] && m.snapshot.apps.first?.error == nil)
     }
 
     @Test func aFailureLeavesTheAppAloneAndSaysWhy() throws {
@@ -132,9 +171,91 @@ import Testing
 
     @Test func rebuildsOnAnotherOutput() throws {
         let m = try confirmed()
-        engine.starts = []
+        try m.set("b", muted: true)
+        engine.updates = []
         m.outputChanged()
-        #expect(engine.starts == ["a"] && engine.taps["a"]?.gain == 0.25)
+        // The engine swaps each tap itself, the muted one first.
+        #expect(engine.updates == ["b", "a"] && engine.stops.isEmpty)
+        #expect(engine.taps["a"]?.gain == 0.25 && engine.taps["b"]?.gain == 0)
+    }
+
+    @Test func leavesAnAppAloneOnAnOutputThatCannotBeUsed() throws {
+        let m = try confirmed()
+        engine.updateError = "a Multi-Output device"
+        engine.startError = engine.updateError
+        m.outputChanged()
+        #expect(engine.taps.isEmpty && m.snapshot.apps.first?.error == "a Multi-Output device")
+    }
+
+    @Test func givesTheSoundBackWhenThePermissionGoes() throws {
+        let m = try confirmed()
+        engine.heard = false
+        run(m, seconds: Mixer.quiet + Mixer.scanEvery)
+        #expect(engine.taps["a"]?.muting == false)
+        run(m, seconds: Mixer.patience)
+        #expect(m.snapshot.capture == .waiting)
+        // Another app does not lose its sound to find out the same.
+        try m.set("b", volume: 50)
+        #expect(engine.taps["b"]?.muting == false)
+
+        engine.heard = true
+        run(m, seconds: Mixer.release)
+        #expect(engine.taps["a"] == .init(objects: [1], gain: 0.25, muting: true))
+        #expect(m.snapshot.capture == .granted)
+    }
+
+    @Test func aPauseIsNoReasonToDoubt() throws {
+        let m = try confirmed()
+        engine.heard = false
+        engine.running = [player(1, "a", playing: false)]
+        run(m, seconds: 60)
+        #expect(engine.taps["a"]?.muting == true && engine.stops.isEmpty)
+        // Counted from when it plays again.
+        engine.running = [player(1, "a")]
+        run(m, seconds: Mixer.quiet - 1)
+        #expect(engine.taps["a"]?.muting == true)
+        run(m, seconds: 1 + Mixer.scanEvery)
+        #expect(engine.taps["a"]?.muting == false)
+    }
+
+    @Test func aMutedAppStaysMutedWhileItIsQuiet() throws {
+        let m = try confirmed()
+        try m.set("a", muted: true)
+        engine.heard = false
+        run(m, seconds: 60)
+        #expect(engine.taps["a"]?.muting == true && engine.stops.isEmpty)
+        // Turned up, it is not left to a tap that delivered nothing.
+        try m.set("a", muted: false)
+        #expect(engine.taps["a"]?.muting == false)
+    }
+
+    @Test func longPausesDoNotGoBackAndForth() throws {
+        let m = try confirmed()
+        for _ in 0..<20 {
+            engine.heard = false
+            run(m, seconds: 9)
+            engine.heard = true
+            run(m, seconds: 3)
+        }
+        // Once or twice, then it waits longer than the pauses last.
+        #expect((1...2).contains(engine.stops.count))
+        #expect(engine.taps["a"]?.muting == true)
+    }
+
+    @Test func scansLessOftenWhileItWaitsForSound() throws {
+        engine.running = [player(1, "a")]
+        engine.heard = false
+        let m = mixer()
+        m.refresh()
+        try m.set("a", muted: true)
+        engine.scans = 0
+        run(m, seconds: 60)
+        #expect((25...31).contains(engine.scans))
+        #expect(engine.taps["a"]?.muting == false)
+        // Yet it mutes as soon as sound arrives.
+        engine.heard = true
+        run(m, seconds: Mixer.release)
+        #expect(engine.taps["a"]?.muting == true)
     }
 
     @Test func mutesAllAndResets() throws {

@@ -13,12 +13,19 @@ final class FakeEngine: MixerEngine {
     var infos: [String: AppInfo] = [:]
     var taps: [String: Started] = [:]
     var starts: [String] = []
+    var updates: [String] = []
+    var stops: [String] = []
+    var scans = 0
     /// Whether taps deliver sound: the permission, and an app that is not silent.
     var heard = true
     var alive = true
     var startError: String?
+    var updateError: String?
 
-    func processes() -> [AudioProcess] { running }
+    func processes() -> [AudioProcess] {
+        scans += 1
+        return running
+    }
     func appInfo(at path: String) -> AppInfo? { infos[path] }
 
     func start(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws {
@@ -28,9 +35,19 @@ final class FakeEngine: MixerEngine {
         taps[id] = Started(objects: objects, gain: gain, muting: muting)
     }
 
+    func update(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws {
+        updates.append(id)
+        precondition(taps[id] != nil, "\(id) is not tapped")
+        if let updateError { throw EngineError(updateError) }
+        taps[id] = Started(objects: objects, gain: gain, muting: muting)
+    }
+
     func setGain(_ id: String, _ gain: Float) { taps[id]!.gain = gain }
     func status(_ id: String) -> TapStatus { TapStatus(heard: heard, alive: alive) }
-    func stop(_ id: String) { precondition(taps.removeValue(forKey: id) != nil, "\(id) is not tapped") }
+    func stop(_ id: String) {
+        stops.append(id)
+        precondition(taps.removeValue(forKey: id) != nil, "\(id) is not tapped")
+    }
 }
 
 final class Clock {

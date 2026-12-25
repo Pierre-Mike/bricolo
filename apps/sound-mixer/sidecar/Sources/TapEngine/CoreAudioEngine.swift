@@ -26,6 +26,11 @@ public final class CoreAudioEngine: MixerEngine, @unchecked Sendable {
         self.onEvent = onEvent
         listen(systemObject, kAudioHardwarePropertyProcessObjectList)
         listen(systemObject, kAudioHardwarePropertyDefaultOutputDevice)
+        // The tap of a muted app runs as long as the app does, and must not
+        // keep the Mac awake.
+        var allowed: UInt32 = 1
+        var address = makeAddress(kAudioHardwarePropertySleepingIsAllowed)
+        AudioObjectSetPropertyData(systemObject, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allowed)
     }
 
     // MARK: MixerEngine
@@ -36,6 +41,8 @@ public final class CoreAudioEngine: MixerEngine, @unchecked Sendable {
         watched.formIntersection(list)
         for object in list where watched.insert(object).inserted {
             listen(object, kAudioProcessPropertyIsRunningOutput)
+            // On macOS 26 the one above is reported not to fire.
+            listen(object, kAudioProcessPropertyIsRunning)
         }
         return list.compactMap { object in
             guard let pid = value(object, kAudioProcessPropertyPID, initial: pid_t(-1)), pid > 0 else { return nil }
@@ -59,11 +66,35 @@ public final class CoreAudioEngine: MixerEngine, @unchecked Sendable {
     }
 
     public func start(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws {
+        sessions[id] = try TapSession(objects: objects, gain: gain, muting: muting, output: defaultOutput())
+    }
+
+    public func update(_ id: String, objects: [UInt32], gain: Float, muting: Bool) throws {
+        guard let old = sessions[id] else {
+            return try start(id, objects: objects, gain: gain, muting: muting)
+        }
+        let output = try defaultOutput()
+        if output == old.output, old.retarget(objects, muting: muting) {
+            old.setGain(gain)
+            return
+        }
+        // Two sessions for a moment, of which one plays: the old one mutes and
+        // plays the app until the audio thread of the new one runs.
+        let next = try TapSession(objects: objects, gain: gain, muting: muting, output: output,
+                                  from: old.muting ? gain : 1, silent: true)
+        try next.waitUntilRunning() // a throw frees `next`, which closes it
+        old.setAudible(false)
+        next.setAudible(muting)
+        sessions[id] = next
+        old.close()
+    }
+
+    private func defaultOutput() throws -> AudioObjectID {
         guard let output = value(systemObject, kAudioHardwarePropertyDefaultOutputDevice,
                                  initial: AudioObjectID(kAudioObjectUnknown)), output != kAudioObjectUnknown else {
             throw EngineError("no output device")
         }
-        sessions[id] = try TapSession(objects: objects, gain: gain, muting: muting, output: output)
+        return output
     }
 
     public func setGain(_ id: String, _ gain: Float) {
@@ -72,7 +103,7 @@ public final class CoreAudioEngine: MixerEngine, @unchecked Sendable {
 
     public func status(_ id: String) -> TapStatus {
         guard let session = sessions[id] else { return TapStatus(heard: false, alive: false) }
-        return TapStatus(heard: session.heard, alive: session.alive())
+        return TapStatus(heard: session.takeHeard(), alive: session.alive())
     }
 
     public func stop(_ id: String) {

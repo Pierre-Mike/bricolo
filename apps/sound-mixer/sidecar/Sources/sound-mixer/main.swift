@@ -11,7 +11,7 @@
 //   POST /mute    -> {"muted": true}: mutes or unmutes every app in the list
 //   POST /reset   -> {}: every app back to full volume
 //
-// `capture` is "granted" once sound from another app has arrived, "waiting"
+// `capture` is "granted" when sound from another app arrives, "waiting"
 // while a tapped app plays and only silence arrives (the permission is
 // missing, or the app plays silence), and "unknown" before.
 //

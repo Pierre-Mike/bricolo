@@ -23,7 +23,7 @@ After a rebuild, run `bricolo sidecar restart sound-mixer`. `SIDECAR_PORT` (or `
 | `POST /mute` | `{"muted": true}` mutes, or unmutes, every app in the list |
 | `POST /reset` | `{}` puts every app back to 100% and unmutes it |
 
-`capture` is `granted` once sound from another app has arrived, `waiting` while an app plays and only silence arrives, and `unknown` before.
+`capture` is `granted` once sound from another app has arrived, `waiting` while an app plays and only silence arrives, and `unknown` before. It leaves `granted` when a turned-down app delivers only silence for a while.
 
 ```bash
 curl -s 127.0.0.1:8808/apps
@@ -43,14 +43,17 @@ It listens on 127.0.0.1 only. It refuses a `Host` that is not loopback, any requ
 
 - **Helper processes.** A process belongs to the outermost app bundle in its path, so a browser's helpers count as the browser. A process outside any bundle, such as Safari's audio service, belongs to the program macOS holds responsible for it. The call that names that program (`responsibility_get_pid_responsible_for_pid`) is not in a public header. It is looked up when the sidecar runs, and without it such a process shows under its own name.
 - **Normal sound comes back.** macOS mutes an app only while the mixer reads its tap, and removes the tap when the sidecar ends, even after a crash. A tap that fails to start, or whose device stops for 3 seconds, is removed, and the menu says why. It is tried again after 10 seconds.
+- **Silence is suspect.** Without the permission a tap delivers zeros, and so does an app that plays silence. When a turned-down app plays and its tap delivers only zeros for 5 seconds, the mixer gives the app its own sound back and only listens. It takes over again when sound arrives, so an app with long pauses can be at full volume for about 0.1 seconds after one. Each time that happens the mixer waits twice as long the next time, up to 30 seconds, and a permission you take away then is noticed that much later. A muted app is left muted, because silence is what you asked for. If its tap delivered nothing, turning it up brings its own sound back at once.
+- **Taps stay.** A muted app keeps its tap as long as it runs, and a turned-down app for 5 minutes after its last sound, so a later notification doesn't start at full volume. The output device stays busy for that long. The mixer tells macOS that this need not keep the Mac awake.
+- **Changes without a gap.** When an app starts or ends a helper process, its tap is changed in place. If macOS refuses, or the output device changed, a second tap is started first. The old one keeps the app muted and plays it until the new one runs.
 - **The slider.** The gain is the square of the slider, so the middle is -12 dB, about half as loud.
 
 ## Limits
 
 - An app you changed plays in stereo on the default output. Surround sound is mixed down, and an app that plays on another device moves to the default one until it is back at 100%.
 - A Multi-Output or aggregate device as the default output is not supported. Apps keep their normal sound there.
-- An app with a saved volume plays at full volume for a moment when it starts, until its tap is up.
-- If you take the permission away while the sidecar runs, an app you changed may go silent until the sidecar restarts.
+- An app with a saved volume plays at full volume for a moment when it first plays, until its tap is up. So does a new helper process, until the tap includes it.
+- When the output device disappears, as with headphones you unplug, its taps stop with it. Apps play at full volume on the next device until the new taps are up. Muted apps go first.
 
 ## Tests
 

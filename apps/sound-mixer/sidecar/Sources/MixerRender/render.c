@@ -8,6 +8,7 @@ struct sm_render {
     // Shared between the two threads.
     _Atomic float gain;
     _Atomic bool heard;
+    _Atomic bool audible;
     _Atomic uint64_t cycles;
     // The audio thread's own.
     float current;
@@ -19,7 +20,6 @@ struct sm_render {
     uint32_t first_input;
     uint32_t left;
     uint32_t right;
-    bool audible;
 };
 
 sm_render *sm_render_create(float gain, uint32_t ramp_frames, uint32_t first_input,
@@ -28,13 +28,13 @@ sm_render *sm_render_create(float gain, uint32_t ramp_frames, uint32_t first_inp
     if (!r) return NULL;
     atomic_init(&r->gain, gain);
     atomic_init(&r->heard, false);
+    atomic_init(&r->audible, audible);
     atomic_init(&r->cycles, 0);
     r->current = r->target = gain;
     r->ramp_frames = ramp_frames ? ramp_frames : 1;
     r->first_input = first_input;
     r->left = left;
     r->right = right;
-    r->audible = audible;
     return r;
 }
 
@@ -44,8 +44,12 @@ void sm_render_set_gain(sm_render *render, float gain) {
     atomic_store_explicit(&render->gain, gain, memory_order_relaxed);
 }
 
-bool sm_render_heard(const sm_render *render) {
-    return atomic_load_explicit(&render->heard, memory_order_relaxed);
+void sm_render_set_audible(sm_render *render, bool audible) {
+    atomic_store_explicit(&render->audible, audible, memory_order_relaxed);
+}
+
+bool sm_render_take_heard(sm_render *render) {
+    return atomic_exchange_explicit(&render->heard, false, memory_order_relaxed);
 }
 
 uint64_t sm_render_cycles(const sm_render *render) {
@@ -97,7 +101,7 @@ void sm_render_process(sm_render *r, const sm_buffer *in, uint32_t in_count,
             }
         }
     }
-    if (!r->audible) return;
+    if (!atomic_load_explicit(&r->audible, memory_order_relaxed)) return;
 
     bool stereo = out_channels > 1;
     bool fits = r->left < out_channels && r->right < out_channels;

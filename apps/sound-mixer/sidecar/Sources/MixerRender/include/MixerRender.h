@@ -21,7 +21,8 @@ typedef struct {
 // `ramp_frames` is how long a change of gain takes. `first_input` skips the
 // input buffers before the tap's, which are the output device's own inputs.
 // `left` and `right` are the output channels, from 0, that play stereo.
-// An `audible` false render only listens: it plays silence.
+// While `audible` is false the render only listens: it plays silence, and the
+// gain stays where it is.
 // Returns NULL when out of memory.
 sm_render *sm_render_create(float gain, uint32_t ramp_frames, uint32_t first_input,
                             uint32_t left, uint32_t right, bool audible);
@@ -29,8 +30,9 @@ void sm_render_destroy(sm_render *render);
 
 // Any thread.
 void sm_render_set_gain(sm_render *render, float gain);
-// Whether a sample other than zero has arrived yet.
-bool sm_render_heard(const sm_render *render);
+void sm_render_set_audible(sm_render *render, bool audible);
+// Whether a sample other than zero has arrived since the last call.
+bool sm_render_take_heard(sm_render *render);
 // How many times the audio thread has called.
 uint64_t sm_render_cycles(const sm_render *render);
 
