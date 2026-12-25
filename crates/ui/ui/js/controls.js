@@ -2,9 +2,11 @@
 // Home's pins and the palette. A switch shows the state the user asked for
 // until the node's `ui` event agrees, or snaps back after a few seconds or
 // on an error. A button ignores clicks while its request runs. Requests go
-// one at a time, so a quick on, off reaches the app in that order.
+// one at a time, so a quick on, off reaches the app in that order. A slider
+// sends while it is dragged, skipping the values a slow app has no time for.
 
 import { h, toggle } from "./dom.js";
+import { icon } from "./icons.js";
 import { actions } from "./store.js";
 
 const PENDING_MS = 4000;
@@ -111,6 +113,137 @@ export function busyButton(key, props, ...children) {
 // One of an app's buttons.
 export function controlButton(owner, b) {
   return busyButton(`ctl:${owner}:${b.id}`, { class: "btn", title: b.label || b.id, run: () => sendButton(owner, b.id) }, h("span", { class: "btn-text" }, b.label || b.id));
+}
+
+// Sliders. key -> what the user asked for and `model.ui` may not show yet,
+// and what is still to be sent: {value, muted}, either left out.
+const asked = new Map();
+const unsent = new Map();
+const sending = new Set();
+
+function shownSlider(owner, s) {
+  const k = keyOf(owner, s.id);
+  const want = asked.get(k);
+  if (!want) return s;
+  if (!sending.has(k) && Object.entries(want).every(([key, v]) => s[key] === v)) {
+    asked.delete(k);
+    clearTimeout(timers.get(`slider:${k}`));
+    return s;
+  }
+  return { ...s, ...want };
+}
+
+async function sendSlider(owner, id, change) {
+  const k = keyOf(owner, id);
+  asked.set(k, { ...asked.get(k), ...change });
+  unsent.set(k, { ...unsent.get(k), ...change });
+  clearTimeout(timers.get(`slider:${k}`));
+  timers.set(
+    `slider:${k}`,
+    setTimeout(() => {
+      if (asked.delete(k)) actions.render();
+    }, PENDING_MS),
+  );
+  if (sending.has(k)) return;
+  sending.add(k);
+  while (unsent.has(k)) {
+    const next = unsent.get(k);
+    unsent.delete(k);
+    const answer = await inOrder(() => actions.send({ cmd: "ui-action", action: { kind: "slider", owner, id, ...next } }));
+    if (!answer || answer.error) {
+      unsent.delete(k);
+      asked.delete(k);
+    }
+  }
+  sending.delete(k);
+  actions.render();
+}
+
+// A redraw replaces the elements, which would end a drag, so while a slider
+// is held it waits until the slider is let go.
+let held = false;
+let missedRedraw = false;
+
+export function redrawMustWait() {
+  if (held) missedRedraw = true;
+  return held;
+}
+
+function hold(slider) {
+  if (held) return;
+  held = true;
+  // Let go outside the slider, the browser clicks what holds both places:
+  // the card, which would open the app.
+  const swallow = (e) => {
+    if (e.target !== slider) e.stopPropagation();
+  };
+  const release = () => {
+    for (const name of ["pointerup", "pointercancel"]) window.removeEventListener(name, release, true);
+    window.removeEventListener("blur", release);
+    // After the click and the slider's last input event.
+    setTimeout(() => {
+      window.removeEventListener("click", swallow, true);
+      held = false;
+      if (missedRedraw) {
+        missedRedraw = false;
+        actions.render();
+      }
+    }, 0);
+  };
+  window.addEventListener("click", swallow, true);
+  for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, release, true);
+  window.addEventListener("blur", release);
+}
+
+// One of a widget's sliders. `where` as in controlSwitch.
+export function controlSlider(owner, slider, where = "") {
+  const s = shownSlider(owner, slider);
+  const name = s.label || s.id;
+  const text = (value) => (s.muted ? "muted" : `${value}%`);
+  const out = h("b", {}, text(s.value));
+  const input = h("input", {
+    type: "range",
+    min: "0",
+    max: "100",
+    value: s.value,
+    "aria-label": name,
+    "aria-valuetext": text(s.value),
+    "data-focus": `sl:${where}:${owner}:${s.id}`,
+    onpointerdown: () => hold(input),
+    oninput: () => {
+      const value = Number(input.value);
+      out.textContent = text(value);
+      input.setAttribute("aria-valuetext", text(value));
+      sendSlider(owner, s.id, { value });
+    },
+  });
+  const stop = (e) => e.stopPropagation();
+  const mute =
+    s.muted == null
+      ? null
+      : h(
+          "button",
+          {
+            class: s.muted ? "slider-mute on" : "slider-mute",
+            title: s.muted ? "Unmute" : "Mute",
+            "aria-label": `Mute ${name}`,
+            "aria-pressed": String(s.muted),
+            "data-focus": `slm:${where}:${owner}:${s.id}`,
+            onclick: () => {
+              sendSlider(owner, s.id, { muted: !s.muted });
+              actions.render();
+            },
+          },
+          icon(s.muted ? "muted" : "sound", { size: 15 }),
+        );
+  // The card around it opens the app on a click or Enter.
+  return h(
+    "div",
+    { class: s.muted ? "widget-slider muted" : "widget-slider", onclick: stop, onkeydown: (e) => e.key !== "Escape" && !e.metaKey && !e.ctrlKey && stop(e) },
+    h("div", { class: "gauge-top" }, h("span", {}, name), out),
+    h("div", { class: "slider-line" }, input, mute),
+    s.note ? h("p", { class: "gauge-note" }, s.note) : null,
+  );
 }
 
 // Tiles and widgets as they were last drawn, to skip a redraw for a `ui`

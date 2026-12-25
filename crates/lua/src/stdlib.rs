@@ -24,7 +24,9 @@ use bricolo_providers::mouse::{MouseButton, Point, check_click_count};
 use bricolo_providers::shell::Output;
 use bricolo_providers::system::Power;
 use bricolo_providers::tts::TtsStatus;
-use bricolo_providers::ui::{Button, Gauge, Panel, PanelKind, Switch, Tile, Widget, WidgetRow};
+use bricolo_providers::ui::{
+    Button, Gauge, Panel, PanelKind, Slider, Switch, Tile, Widget, WidgetRow,
+};
 use bricolo_providers::window::{Rect, Screen, WindowInfo};
 use bricolo_providers::{AppChange, AppEvent, FileChange, FileEvent, SystemEvent};
 use mlua::{
@@ -924,11 +926,12 @@ fn http(lua: &Lua, t: &Table, ctx: &Arc<Ctx>) -> mlua::Result<()> {
     )
 }
 
-/// Registry keys for `bricolo.ui` callbacks. Tile callbacks are one per
+/// Registry keys for `bricolo.ui` callbacks. Tile and widget callbacks are one per
 /// script; panel callbacks are keyed by panel id, and a choice list also
 /// keeps its entries so the callback gets the picked label.
 pub const UI_SWITCH: &str = "ui:switch";
 pub const UI_BUTTON: &str = "ui:button";
+pub const UI_SLIDER: &str = "ui:slider";
 /// The `on_choice` of the review on screen, and that review's panel id. A
 /// script shows one review at a time, so one of each is enough.
 pub const UI_REVIEW_CHOICE: &str = "ui:review-choice";
@@ -950,9 +953,10 @@ struct TileArg {
     on_button: Handler,
 }
 
-/// What a `set_tile` call does with one of the tile's handlers. A script
+/// What a `set_tile` or `set_widget` call does with one of its handlers. A script
 /// that refreshes its status from a timer passes no handlers, and keeps the
-/// ones it gave before; `false` removes one, as `clear_tile` removes both.
+/// ones it gave before; `false` removes one, as `clear_tile` and
+/// `clear_widget` do.
 enum Handler {
     Keep,
     Clear,
@@ -960,13 +964,13 @@ enum Handler {
 }
 
 impl Handler {
-    fn get(t: &Table, key: &str) -> mlua::Result<Self> {
+    fn get(t: &Table, call: &str, key: &str) -> mlua::Result<Self> {
         match t.get::<Value>(key)? {
             Value::Nil => Ok(Self::Keep),
             Value::Boolean(false) => Ok(Self::Clear),
             Value::Function(f) => Ok(Self::Set(f)),
             other => Err(mlua::Error::runtime(format!(
-                "bricolo.ui.set_tile: {key} must be a function or false, not a {}",
+                "bricolo.ui.{call}: {key} must be a function or false, not a {}",
                 other.type_name()
             ))),
         }
@@ -1016,15 +1020,20 @@ impl FromLua for TileArg {
                 switches,
                 buttons,
             },
-            on_switch: Handler::get(&t, "on_switch")?,
-            on_button: Handler::get(&t, "on_button")?,
+            on_switch: Handler::get(&t, "set_tile", "on_switch")?,
+            on_button: Handler::get(&t, "set_tile", "on_button")?,
         })
     }
 }
 
 /// `set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=,
-/// fill=, marks=, now=, note=}}}`; `gauges` is optional.
-struct WidgetArg(Widget);
+/// fill=, marks=, now=, note=}}, sliders={{id=, label=, value=, muted=,
+/// note=}}, on_slider=fn(id, value, muted)}`; `gauges` and `sliders` are
+/// optional.
+struct WidgetArg {
+    widget: Widget,
+    on_slider: Handler,
+}
 
 impl FromLua for WidgetArg {
     fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
@@ -1059,11 +1068,28 @@ impl FromLua for WidgetArg {
                     .collect(),
             });
         }
-        Ok(WidgetArg(Widget {
-            title: t.get::<Option<String>>("title")?.unwrap_or_default(),
-            gauges,
-            rows,
-        }))
+        let mut sliders = Vec::new();
+        for s in t.get::<Option<Vec<Table>>>("sliders")?.unwrap_or_default() {
+            let id: String = s.get("id")?;
+            sliders.push(Slider {
+                label: s
+                    .get::<Option<String>>("label")?
+                    .unwrap_or_else(|| id.clone()),
+                value: percent(s.get::<Option<f64>>("value")?.unwrap_or(0.0)),
+                muted: s.get("muted")?,
+                note: s.get::<Option<String>>("note")?.unwrap_or_default(),
+                id,
+            });
+        }
+        Ok(WidgetArg {
+            widget: Widget {
+                title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+                gauges,
+                sliders,
+                rows,
+            },
+            on_slider: Handler::get(&t, "set_widget", "on_slider")?,
+        })
     }
 }
 
@@ -1167,14 +1193,16 @@ fn ui(lua: &Lua, t: &Table, ctx: &Arc<Ctx>) -> mlua::Result<()> {
     t.set("clear_tile", clear_tile)?;
     let c = ctx.clone();
     let set_widget = lua.create_function(move |lua, arg: WidgetArg| {
-        answer(
-            lua,
-            c.providers.ui.set_widget(&c.caller, arg.0).map(|()| true),
-        )
+        let result = c.providers.ui.set_widget(&c.caller, arg.widget);
+        if result.is_ok() {
+            arg.on_slider.apply(&callbacks(lua)?, UI_SLIDER)?;
+        }
+        answer(lua, result.map(|()| true))
     })?;
     t.set("set_widget", set_widget)?;
     let c = ctx.clone();
     let clear_widget = lua.create_function(move |lua, ()| {
+        callbacks(lua)?.set(UI_SLIDER, Nil)?;
         answer(lua, c.providers.ui.clear_widget(&c.caller).map(|()| true))
     })?;
     t.set("clear_widget", clear_widget)?;

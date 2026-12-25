@@ -25,6 +25,8 @@
 	<string>Plugins and scripts you install record from the microphone, for dictation and voice commands.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>bricolo takes a photo when an app you installed asks for one.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Apps you install, such as the sound mixer, receive the sound other apps play, to change its volume.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Plugins and scripts you install control other apps.</string>
 </dict>
