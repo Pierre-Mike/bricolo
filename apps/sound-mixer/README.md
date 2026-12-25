@@ -27,7 +27,7 @@ macOS asks for System Audio Recording the first time you change a volume. The si
 
 There is no public call that tells whether the permission is there, and without it macOS delivers silence instead of an error. So the mixer first listens to an app without muting it. Only when sound has arrived does it take over that app's output. Until then apps play at their normal volume, and after 3 seconds of silence the menu shows a note with a button to the settings.
 
-If you take the permission away while the sidecar runs, a turned-down app is silent for about 5 seconds. Then the mixer lets go of it and shows the same note. An app you muted stays silent until you turn it up.
+If you take the permission away while the sidecar runs, a turned-down app is silent for about 5 seconds of playing. Then the mixer lets go of it and says so on its row. When a second app falls silent too, the same note shows. An app you muted stays silent until you turn it up.
 
 If you start the sidecar from a terminal, macOS checks the terminal's permission instead of bricolo's, and most terminals can't ask for it.
 

@@ -192,11 +192,13 @@ import Testing
         engine.heard = false
         run(m, seconds: Mixer.quiet + Mixer.scanEvery)
         #expect(engine.taps["a"]?.muting == false)
-        run(m, seconds: Mixer.patience)
-        #expect(m.snapshot.capture == .waiting)
+        // One silent app proves nothing about the others, but says so itself.
+        #expect(m.snapshot.capture == .granted && m.snapshot.apps.first?.error == Mixer.unheard)
         // Another app does not lose its sound to find out the same.
         try m.set("b", volume: 50)
         #expect(engine.taps["b"]?.muting == false)
+        run(m, seconds: Mixer.patience + Mixer.scanEvery)
+        #expect(engine.taps["b"]?.muting == false && m.snapshot.capture == .waiting)
 
         engine.heard = true
         run(m, seconds: Mixer.release)
@@ -204,14 +206,86 @@ import Testing
         #expect(m.snapshot.capture == .granted)
     }
 
+    /// Plays `a` for `length` seconds every `every`, and answers how often its
+    /// tap still muted it at the end of a sound.
+    func sounds(_ m: Mixer, _ count: Int, length: Double, every: Double) -> Int {
+        var muted = 0
+        for _ in 0..<count {
+            engine.running = [player(1, "a"), player(2, "b", playing: false)]
+            m.refresh()
+            run(m, seconds: length)
+            if engine.taps["a"]?.muting == true { muted += 1 }
+            engine.running = [player(1, "a", playing: false), player(2, "b", playing: false)]
+            m.refresh()
+            run(m, seconds: every - length)
+        }
+        return muted
+    }
+
+    @Test(arguments: [10.0, Mixer.hold + 60]) func shortSoundsComeBackToo(every: Double) throws {
+        let m = try confirmed()
+        engine.heard = false
+        #expect(sounds(m, 20, length: 4, every: every) <= 2)
+    }
+
+    @Test func shortSoundsWithThePermissionStayTurnedDown() throws {
+        let m = try confirmed()
+        #expect(sounds(m, 20, length: 4, every: 10) == 20)
+        #expect(engine.stops.isEmpty)
+    }
+
+    @Test func aSecondSilentAppMeansThePermissionIsGone() throws {
+        engine.running = ["a", "b", "c"].enumerated().map { player(UInt32($0.offset) + 1, $0.element) }
+        let m = mixer()
+        m.refresh()
+        for id in ["a", "b", "c"] { try m.set(id, volume: 50) }
+        m.refresh()
+        #expect(engine.taps.values.allSatisfy { $0.muting })
+        // `c` pauses, so its own silence is never counted.
+        engine.running[2] = player(3, "c", playing: false)
+        m.refresh()
+        engine.heard = false
+        run(m, seconds: Mixer.quiet + Mixer.scanEvery)
+        #expect(engine.taps.values.allSatisfy { !$0.muting })
+        engine.running[2] = player(3, "c")
+        m.refresh()
+        #expect(engine.taps["c"]?.muting == false)
+    }
+
+    @Test func oneSilentAppDoesNotKeepAnotherFromBeingMuted() throws {
+        let m = try confirmed()
+        engine.heard = false
+        run(m, seconds: Mixer.quiet + Mixer.patience + Mixer.scanEvery)
+        #expect(m.snapshot.capture == .granted)
+        try m.set("b", muted: true)
+        #expect(engine.taps["b"] == .init(objects: [2], gain: 0, muting: true))
+        // It keeps its tap while it does not play.
+        engine.running = [player(1, "a"), player(2, "b", playing: false)]
+        run(m, seconds: 60)
+        #expect(engine.taps["b"]?.muting == true)
+    }
+
+    @Test func forgetsAFailureThatNoLongerMatters() throws {
+        let m = try confirmed()
+        engine.updateError = "no luck"
+        engine.running.append(player(7, "a"))
+        m.refresh()
+        #expect(m.snapshot.apps.first?.error == "no luck")
+        engine.running.removeLast()
+        m.refresh()
+        #expect(m.snapshot.apps.first?.error == nil)
+    }
+
     @Test func aPauseIsNoReasonToDoubt() throws {
         let m = try confirmed()
         engine.heard = false
         engine.running = [player(1, "a", playing: false)]
+        m.refresh()
         run(m, seconds: 60)
         #expect(engine.taps["a"]?.muting == true && engine.stops.isEmpty)
-        // Counted from when it plays again.
+        // Only the time it plays counts.
         engine.running = [player(1, "a")]
+        m.refresh()
         run(m, seconds: Mixer.quiet - 1)
         #expect(engine.taps["a"]?.muting == true)
         run(m, seconds: 1 + Mixer.scanEvery)

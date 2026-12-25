@@ -44,7 +44,10 @@ public enum MixerError: Error, Equatable {
 /// The permission can go away while the mixer runs, and an app that plays
 /// silence looks just the same. So when a turned-down app plays and its tap
 /// delivers nothing but zeros for a while, the tap goes back to listening
-/// until sound arrives. A quiet app pays for that with a moment at full volume
+/// until sound arrives. The zeros add up over short sounds, and one app's
+/// silence says nothing certain about the others: until sound arrives again,
+/// apps turned down next are listened to first, and only a second silent app
+/// means that the permission is gone. A quiet app pays for that with a moment at full volume
 /// when its sound returns (`release` at most, and the time to change the tap).
 /// An app the user muted keeps its muting tap: silence is what they asked for,
 /// and the doubt counts from the moment they turn it up.
@@ -64,6 +67,8 @@ public final class Mixer {
     static let longestQuiet = 30.0
     /// A listening tap that heard nothing for this long means `waiting`.
     static let patience = 3.0
+    /// The error of a turned-down app that plays and delivers only silence.
+    static let unheard = "only silence arrives, so it plays at its normal volume"
     static let retryAfter = 10.0
     /// Longer than the render's ramp back to full volume.
     static let release = 0.1
@@ -74,8 +79,6 @@ public final class Mixer {
         var objects: [UInt32]
         var muting: Bool
         var since: Double
-        /// When sound last arrived, or the app last did not play.
-        var soundAt: Double
         /// Sound has arrived from it.
         var heard = false
         /// It only listens because it delivered silence for too long.
@@ -97,6 +100,13 @@ public final class Mixer {
     var captureConfirmed = false
     /// When sound last arrived from any tap.
     var heardAt = -Double.infinity
+    /// When `look` last ran.
+    var lookedAt = 0.0
+    /// Seconds an app played into a muting tap that delivered only zeros,
+    /// since its last sound. It outlives the tap and the pauses.
+    var silence: [String: Double] = [:]
+    /// The apps that delivered only silence, and since when.
+    var doubted: [String: Double] = [:]
     /// How long an app may deliver zeros, if not `quiet`.
     var allowance: [String: Double] = [:]
     var nextScan = 0.0
@@ -130,7 +140,11 @@ public final class Mixer {
 
     /// Reads who is playing, then brings the taps in line.
     public func refresh() {
-        scan(at: now())
+        let t = now()
+        // Before the scan: what passed since the last look belongs to the
+        // apps that played then.
+        look(at: t)
+        scan(at: t)
         reconcile()
         persist()
     }
@@ -147,7 +161,9 @@ public final class Mixer {
     /// What the taps have delivered, and whether they still run.
     func look(at t: Double) {
         let playing = Set(groups.filter(\.playing).map(\.id))
-        for id in taps.keys {
+        let passed = t - lookedAt
+        lookedAt = t
+        for (id, tap) in taps {
             let status = engine.status(id)
             guard status.alive else {
                 drop(id)
@@ -159,9 +175,31 @@ public final class Mixer {
                 captureConfirmed = true
                 heardAt = t
                 taps[id]?.heard = true
+                silence[id] = nil
+                doubted[id] = nil
+            } else if playing.contains(id) {
+                if tap.muting {
+                    silence[id, default: 0] += min(passed, t - tap.since)
+                } else if !tap.heard, t - tap.since >= Mixer.patience, doubted[id] == nil {
+                    doubted[id] = t
+                }
             }
-            if status.heard || !playing.contains(id) { taps[id]?.soundAt = t }
         }
+        // One silent app may just be quiet. Two, and no sound from anyone
+        // since: the permission is gone.
+        if captureConfirmed, suspects > 1 {
+            log("only silence arrives: volumes are not in effect")
+            captureConfirmed = false
+        }
+    }
+
+    /// How many apps fell silent since sound last arrived from any.
+    var suspects: Int { doubted.values.filter { $0 >= heardAt }.count }
+
+    /// Whether a tap may mute an app before sound has arrived from it. To mute
+    /// is what the user asked for at a gain of 0, sound or not.
+    func trusts(_ id: String, _ setting: AppSetting) -> Bool {
+        captureConfirmed && (setting.gain == 0 || (doubted[id] == nil && suspects == 0))
     }
 
     public func set(_ id: String, volume: Int? = nil, muted: Bool? = nil) throws {
@@ -213,7 +251,6 @@ public final class Mixer {
             do {
                 try engine.update(id, objects: app.objects, gain: gain(id), muting: tap.muting)
                 taps[id]?.objects = app.objects
-                taps[id]?.soundAt = t
             } catch {
                 // The old tap would mute the app here and play it there.
                 drop(id)
@@ -239,7 +276,7 @@ public final class Mixer {
         guard let last = lastPlayed[app.id] else { return false }
         if t - last < Mixer.linger { return true }
         // Listening to an app that does not play is of no use.
-        guard taps[app.id]?.muting ?? captureConfirmed else { return false }
+        guard taps[app.id]?.muting == true || trusts(app.id, setting) else { return false }
         return setting.gain == 0 || t - last < Mixer.hold
     }
 
@@ -255,13 +292,14 @@ public final class Mixer {
                 drop(app.id)
             } else if let tap = taps[app.id] {
                 taps[app.id]?.releaseAt = nil
-                if tap.muting, setting.gain > 0, t - tap.soundAt >= allowance[app.id] ?? Mixer.quiet {
+                let silent = silence[app.id] ?? 0 >= allowance[app.id] ?? Mixer.quiet
+                if tap.muting, setting.gain > 0, silent || !captureConfirmed {
                     doubt(app, setting, at: t)
                 } else {
                     adjust(app, setting, tap, at: t)
                 }
             } else {
-                start(app, setting, muting: captureConfirmed, at: t)
+                start(app, setting, muting: trusts(app.id, setting), at: t)
             }
         }
         publish(at: t)
@@ -271,7 +309,7 @@ public final class Mixer {
         if let failure = failures[app.id], t < failure.retryAt { return }
         do {
             try engine.start(app.id, objects: app.objects, gain: setting.gain, muting: muting)
-            taps[app.id] = Tap(objects: app.objects, muting: muting, since: t, soundAt: t)
+            taps[app.id] = Tap(objects: app.objects, muting: muting, since: t)
             failures[app.id] = nil
         } catch {
             fail(app.id, "\(error)", at: t)
@@ -281,9 +319,12 @@ public final class Mixer {
     /// Brings a tap in line with the app's processes and volume, and lets a
     /// listening one mute once that is safe.
     func adjust(_ app: AppGroup, _ setting: AppSetting, _ tap: Tap, at t: Double) {
-        let muting = tap.muting || tap.heard || (captureConfirmed && (!tap.doubted || setting.gain == 0))
+        let muting = tap.muting || tap.heard || trusts(app.id, setting)
+        let changed = tap.objects != app.objects || tap.muting != muting
+        // A failed change that is no longer needed is no failure.
+        if !changed { failures[app.id] = nil }
         let waiting = failures[app.id].map { t < $0.retryAt } ?? false
-        guard !waiting, tap.objects != app.objects || tap.muting != muting else {
+        guard changed, !waiting else {
             engine.setGain(app.id, setting.gain)
             return
         }
@@ -293,7 +334,6 @@ public final class Mixer {
             taps[app.id]?.objects = app.objects
             guard muting, !tap.muting else { return }
             taps[app.id]?.muting = true
-            taps[app.id]?.soundAt = t
             taps[app.id]?.doubted = false
             if tap.doubted, tap.heard {
                 allowance[app.id] = min(2 * (allowance[app.id] ?? Mixer.quiet), Mixer.longestQuiet)
@@ -311,8 +351,7 @@ public final class Mixer {
     func doubt(_ app: AppGroup, _ setting: AppSetting, at t: Double) {
         log("\(app.id): it plays and only silence arrives, so its own sound is back")
         drop(app.id)
-        // Sound from another app a moment ago still proves the permission.
-        if t - heardAt >= Mixer.quiet { captureConfirmed = false }
+        doubted[app.id] = t
         start(app, setting, muting: false, at: t)
         taps[app.id]?.doubted = true
     }
@@ -352,8 +391,9 @@ public final class Mixer {
         var next = MixerSnapshot()
         next.apps = visible.map { app in
             let setting = settings[app.id] ?? AppSetting()
+            let unheard = captureConfirmed && doubted[app.id] != nil && setting.gain > 0 && taps[app.id]?.muting == false
             return AppState(id: app.id, name: app.name, path: app.path, volume: setting.volume,
-                            muted: setting.muted, error: failures[app.id]?.message)
+                            muted: setting.muted, error: failures[app.id]?.message ?? (unheard ? Mixer.unheard : nil))
         }
         if captureConfirmed {
             next.capture = .granted
