@@ -1,0 +1,57 @@
+# sound-mixer sidecar
+
+The mixer itself: a menu bar item with a slider and a mute button for each app that plays sound, and an HTTP API over the same volumes on `127.0.0.1:8808`. Swift, no dependencies, macOS 14.2 or later.
+
+## Build and run
+
+```bash
+swift build -c release
+bricolo sidecar add sound-mixer --command /path/to/bricolo/apps/sound-mixer/sidecar/.build/release/sound-mixer --port 8808
+bricolo sidecar list          # "ready"
+bricolo sidecar logs sound-mixer
+```
+
+After a rebuild, run `bricolo sidecar restart sound-mixer`. `SIDECAR_PORT` (or `SOUND_MIXER_PORT`) sets the port, and `SOUND_MIXER_HOME` the folder of `volumes.json` (`~/.config/bricolo/sound-mixer`). [The app's README](../README.md#permission) describes the permission it needs.
+
+## Calls
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | `{"ready": true, "capture": ...}` |
+| `GET /apps` | The apps that play now, each with `id`, `name`, `volume` (0 to 100), `muted`, and `error` when its volume is not in effect. `?format=lines` for scripts: `capture` on the first line, then `id`, `volume`, `muted` (1 or 0) and `name` per line, with tabs between |
+| `POST /apps` | `{"id": "com.apple.Music", "volume": 40, "muted": false}` sets one app; `volume` or `muted` may be left out |
+| `POST /mute` | `{"muted": true}` mutes, or unmutes, every app in the list |
+| `POST /reset` | `{}` puts every app back to 100% and unmutes it |
+
+`capture` is `granted` once sound from another app has arrived, `waiting` while an app plays and only silence arrives, and `unknown` before.
+
+```bash
+curl -s 127.0.0.1:8808/apps
+curl -s -H 'Content-Type: application/json' --data '{"id": "com.apple.Music", "volume": 40}' 127.0.0.1:8808/apps
+```
+
+It listens on 127.0.0.1 only. It refuses a `Host` that is not loopback, any request with an `Origin`, and a `POST` that is not `application/json`, so a web page can't use it.
+
+## How it works
+
+| Target | What |
+|---|---|
+| `MixerCore` | Every decision: which app a process belongs to, who gets a tap, when it goes, the saved volumes, the HTTP routes. No Core Audio or AppKit |
+| `MixerRender` | The code on the audio thread, in C, so that it can't allocate, lock or call the Swift runtime. Applies the gain, with a 30 ms ramp |
+| `TapEngine` | Core Audio: the process list, and one tap with a private aggregate device per changed app |
+| `sound-mixer` | The menu bar item, the HTTP listener, the signals |
+
+- **Helper processes.** A process belongs to the outermost app bundle in its path, so a browser's helpers count as the browser. A process outside any bundle, such as Safari's audio service, belongs to the program macOS holds responsible for it. The call that names that program (`responsibility_get_pid_responsible_for_pid`) is not in a public header. It is looked up when the sidecar runs, and without it such a process shows under its own name.
+- **Normal sound comes back.** macOS mutes an app only while the mixer reads its tap, and removes the tap when the sidecar ends, even after a crash. A tap that fails to start, or whose device stops for 3 seconds, is removed, and the menu says why. It is tried again after 10 seconds.
+- **The slider.** The gain is the square of the slider, so the middle is -12 dB, about half as loud.
+
+## Limits
+
+- An app you changed plays in stereo on the default output. Surround sound is mixed down, and an app that plays on another device moves to the default one until it is back at 100%.
+- A Multi-Output or aggregate device as the default output is not supported. Apps keep their normal sound there.
+- An app with a saved volume plays at full volume for a moment when it starts, until its tap is up.
+- If you take the permission away while the sidecar runs, an app you changed may go silent until the sidecar restarts.
+
+## Tests
+
+`swift test` runs `MixerCore` with a fake engine and `MixerRender` with plain arrays, so it needs no permission, sound or window. Both also build and test on Linux, where the package leaves out the two targets that need macOS.

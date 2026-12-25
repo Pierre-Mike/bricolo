@@ -48,6 +48,12 @@ jobs:
         with:
           tool: just,cargo-nextest,cargo-deny
       - run: just ci
+      # Core Audio and AppKit compile only here; the tests use a fake engine
+      # and need no permission.
+      - name: Build and test the sound-mixer sidecar
+        if: runner.os == 'macOS'
+        working-directory: apps/sound-mixer/sidecar
+        run: swift build && swift test
       # `just ci` already builds and tests bricolo-ui; on Linux this names the
       # step that fails when only the hub breaks (`just check-linux` skips
       # bricolo-ui, so this is where its Linux build is checked).

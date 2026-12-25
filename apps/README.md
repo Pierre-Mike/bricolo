@@ -13,7 +13,7 @@ An app is a plugin or a script, not both. A sidecar that several apps use, or th
 
 ## What is here
 
-Every app is a plugin, except `rex`, which is a script.
+Every app is a plugin, except `rex` and `sound-mixer`, which are scripts.
 
 | App | Sidecar |
 |---|---|
@@ -30,6 +30,7 @@ Every app is a plugin, except `rex`, which is a script.
 | ovis-ocr | `ovis-ocr` (8797) |
 | password-typer | `touch-id` (8804) |
 | rex | `rex` (8800), which calls the Rex app's `rex` command |
+| sound-mixer | `sound-mixer` (8808), which also draws the menu bar item |
 | tailscale-funnel | `tailscale-funnel` (8795) |
 | tts | `shared/sidecars/pocket-tts`, through `[tts]` |
 | voice-agent | `shared/sidecars/pocket-tts` as `pocket-en` (8791), and 8792, which no `node.toml` entry runs |
@@ -40,4 +41,4 @@ Shared sidecars: `parakeet` (8765, `[speech]`), `pocket-tts`, which runs twice, 
 
 Paths under `/Users/me` and `/path/to/bricolo` are placeholders. Before installing an app, set its paths for your machine in the `[shell]` or `[disk]` allow list of its `plugin.toml`, and in `[settings]` (or `[plugins.<name>]` in `node.toml`).
 
-`just plugins`, `just test` and CI don't build these crates. Build one with `cargo build --target wasm32-wasip2 --release` in its `plugin/` folder.
+`just plugins`, `just test` and CI don't build these crates. Build one with `cargo build --target wasm32-wasip2 --release` in its `plugin/` folder. The one exception is `sound-mixer`'s Swift sidecar, which CI builds and tests on macOS.
