@@ -391,7 +391,7 @@ function widgetCard(a) {
     "div",
     { class: "tile widget" },
     h("div", { class: "tile-head" }, h("h3", {}, w.title || a.label)),
-    widgetBody(w),
+    widgetBody(w, a.owner, "drawer"),
   );
 }
 
@@ -460,7 +460,7 @@ function tabOverview(a) {
           "div",
           { class: "tile" },
           tile?.status_text ? h("div", { class: "status-big" }, tile.status_text) : null,
-          a.widget ? widgetBody(a.widget) : null,
+          a.widget ? widgetBody(a.widget, a.owner, "drawer") : null,
         )
       : null,
     tile?.switches.length

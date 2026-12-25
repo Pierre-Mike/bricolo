@@ -5,7 +5,7 @@
 
 import { closeApp, openApp, renderApps, renderDrawer } from "./apps.js";
 import { isRecording, setupHotkeys } from "./chord.js";
-import { tilesChanged } from "./controls.js";
+import { redrawMustWait, tilesChanged } from "./controls.js";
 import { badge, emptyState, h } from "./dom.js";
 import { problemCount, renderHome } from "./home.js";
 import { renderAppsList, renderHomeCards } from "./cards.js";
@@ -278,9 +278,9 @@ function fillLastRow(grid) {
   if (rest > span) last.style.gridColumnEnd = `span ${rest}`;
 }
 
-const sizer = new ResizeObserver((entries) => {
+function sizeCards(targets) {
   const grids = new Set();
-  for (const { target } of entries) {
+  for (const target of targets) {
     // The grid itself changed width: its columns did too, so every widget
     // is sized again from scratch, with no span left from before.
     if (target.classList.contains("grid")) {
@@ -301,13 +301,19 @@ const sizer = new ResizeObserver((entries) => {
   // (lowest, then rightmost) takes the rest of its row when nothing else
   // reaches into it, so a wide widget before it leaves no hole.
   for (const grid of grids) fillLastRow(grid);
-});
+}
+
+const sizer = new ResizeObserver((entries) => sizeCards(entries.map((e) => e.target)));
 
 function pack(root) {
   // Each render replaces the cards; stop watching the old ones.
   sizer.disconnect();
-  for (const tile of root.querySelectorAll(".grid > .tile")) sizer.observe(tile);
-  for (const grid of root.querySelectorAll(".grid")) sizer.observe(grid);
+  const tiles = [...root.querySelectorAll(".grid > .tile")];
+  const grids = [...root.querySelectorAll(".grid")];
+  // Now, not only when the observer runs: the view needs its full height for
+  // its scroll to be put back.
+  sizeCards([...grids, ...tiles]);
+  for (const target of [...tiles, ...grids]) sizer.observe(target);
 }
 
 // A small button that copies `text`, then says so.
@@ -739,6 +745,7 @@ function keepingFocus(draw) {
 }
 
 function render() {
+  if (redrawMustWait()) return;
   keepingFocus(draw);
 }
 
@@ -777,8 +784,8 @@ function draw() {
   const tools = content.querySelector?.(":scope > .toolbar[data-header]");
   $("toolbar").replaceChildren(...(tools ? [tools] : []));
   root.replaceChildren(content);
-  root.scrollTop = scroll;
   pack(root);
+  root.scrollTop = scroll;
 }
 
 // From the Library's "used by": open that plugin's or script's drawer.

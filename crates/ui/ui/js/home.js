@@ -280,7 +280,7 @@ export function renderHome() {
               "article",
               { class: "tile widget" },
               h("div", { class: "tile-head" }, h("h3", {}, a.widget.title || a.label), h("button", { class: "linkish", title: `Open ${a.label}`, onclick: () => openApp(a.key, "now") }, a.label, icon("chevron", { size: 12 }))),
-              widgetBody(a.widget),
+              widgetBody(a.widget, a.owner, "home"),
               a.item.state !== "running" ? badge(a.item.state, a.item.state) : null,
             ),
           ),

@@ -1,6 +1,5 @@
 // swift-tools-version: 6.0
-// The sound-mixer sidecar: a menu bar mixer with one volume per app, and a
-// small HTTP API over it. No dependencies.
+// The sound-mixer sidecar: one volume per app, over a small HTTP API. No dependencies.
 import PackageDescription
 
 var products: [Product] = []
@@ -19,7 +18,7 @@ products.append(.executable(name: "sound-mixer", targets: ["sound-mixer"]))
 targets += [
     // The real engine: Core Audio process taps.
     .target(name: "TapEngine", dependencies: ["MixerCore", "MixerRender"]),
-    // The menu bar item, its popover and the HTTP listener.
+    // The HTTP listener and the signals.
     .executableTarget(name: "sound-mixer", dependencies: ["MixerCore", "TapEngine"]),
 ]
 #endif

@@ -14,7 +14,6 @@ public enum CaptureState: String, Sendable {
 public struct AppState: Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
-    public var path: String?
     public var volume: Int
     public var muted: Bool
     /// Why the volume is not in effect. The app plays at its normal volume.
@@ -394,7 +393,7 @@ public final class Mixer {
         next.apps = visible.map { app in
             let setting = settings[app.id] ?? AppSetting()
             let unheard = captureConfirmed && doubted[app.id] != nil && setting.gain > 0 && taps[app.id]?.muting == false
-            return AppState(id: app.id, name: app.name, path: app.path, volume: setting.volume,
+            return AppState(id: app.id, name: app.name, volume: setting.volume,
                             muted: setting.muted, error: failures[app.id]?.message ?? (unheard ? Mixer.unheard : nil))
         }
         if captureConfirmed {

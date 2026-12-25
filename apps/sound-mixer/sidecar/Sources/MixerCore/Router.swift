@@ -83,13 +83,15 @@ public final class Router: Sendable {
     }
 
     /// For scripts, which have no JSON parser: the capture state on the first
-    /// line, then one app per line as id, volume, muted (1 or 0) and name,
-    /// with tabs between.
+    /// line, then one app per line as id, volume, muted (1 or 0), name and
+    /// error (empty when there is none), with tabs between.
     func lines(_ snapshot: MixerSnapshot) -> Response {
         func plain(_ s: String) -> String {
             String(s.map { $0.isNewline || $0 == "\t" ? " " : $0 })
         }
-        let rows = snapshot.apps.map { "\(plain($0.id))\t\($0.volume)\t\($0.muted ? 1 : 0)\t\(plain($0.name))" }
+        let rows = snapshot.apps.map {
+            "\(plain($0.id))\t\($0.volume)\t\($0.muted ? 1 : 0)\t\(plain($0.name))\t\(plain($0.error ?? ""))"
+        }
         return .text(200, ([snapshot.capture.rawValue] + rows).joined(separator: "\n"))
     }
 }

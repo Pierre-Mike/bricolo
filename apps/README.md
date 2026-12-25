@@ -30,7 +30,7 @@ Every app is a plugin, except `rex` and `sound-mixer`, which are scripts.
 | ovis-ocr | `ovis-ocr` (8797) |
 | password-typer | `touch-id` (8804) |
 | rex | `rex` (8800), which calls the Rex app's `rex` command |
-| sound-mixer | `sound-mixer` (8808), which also draws the menu bar item |
+| sound-mixer | `sound-mixer` (8808) |
 | tailscale-funnel | `tailscale-funnel` (8795) |
 | tts | `shared/sidecars/pocket-tts`, through `[tts]` |
 | voice-agent | `shared/sidecars/pocket-tts` as `pocket-en` (8791), and 8792, which no `node.toml` entry runs |

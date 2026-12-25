@@ -956,7 +956,13 @@ assert(bricolo.ui.set_tile{
   on_button = function(id) bricolo.log.info("button " .. id) end,
 })
 assert(bricolo.ui.set_widget{title = "Clock", rows = { {label = "Paris", value = "20:05"} },
-  gauges = { {label = "Day", value = "40%", fill = 40.4, marks = 24, now = 55, note = "until midnight"} }})
+  gauges = { {label = "Day", value = "40%", fill = 40.4, marks = 24, now = 55, note = "until midnight"} },
+  sliders = { {id = "music", label = "Music", value = 39.6, muted = false}, {id = "light"} },
+  on_slider = function(id, value, muted) bricolo.log.info("slider " .. id .. " " .. value .. " " .. tostring(muted)) end})
+-- A refresh without on_slider keeps it.
+assert(bricolo.ui.set_widget{title = "Clock", rows = { {label = "Paris", value = "20:05"} },
+  gauges = { {label = "Day", value = "40%", fill = 40.4, marks = 24, now = 55, note = "until midnight"} },
+  sliders = { {id = "music", label = "Music", value = 39.6, muted = false}, {id = "light"} }})
 local cap = assert(bricolo.ui.caption("hello there"))
 local list = assert(bricolo.ui.show_panel{
   kind = "choice_list", title = "Pick", choices = {"one", "two"},
@@ -997,6 +1003,9 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
         (g.label.as_str(), g.fill, g.marks, g.now, g.note.as_str()),
         ("Day", 40, 24, Some(55), "until midnight")
     );
+    let s = &widget.sliders;
+    assert_eq!((s[0].value, s[0].muted), (40, Some(false)));
+    assert_eq!((s[1].label.as_str(), s[1].muted), ("light", None));
     assert_eq!(snap.panels.len(), 3);
     assert_eq!(snap.panels[0].panel.kind, PanelKind::Caption);
     assert_eq!(snap.panels[0].panel.text, "hello there");
@@ -1026,6 +1035,17 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
     })
     .unwrap();
     node.expect_line("dict", "button go").await;
+    for (id, value, muted) in [("music", None, Some(true)), ("light", Some(7), None)] {
+        ui.act(UiAction::Slider {
+            owner: "dict.lua".into(),
+            id: id.into(),
+            value,
+            muted,
+        })
+        .unwrap();
+    }
+    node.expect_line("dict", "slider music 40 true").await;
+    node.expect_line("dict", "slider light 7 nil").await;
     ui.act(UiAction::Choice {
         panel: id(PanelKind::ChoiceList),
         index: Some(1),

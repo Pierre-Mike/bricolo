@@ -6,8 +6,9 @@
 //!
 //! - Each owner (a plugin, or a script as `<name>.lua`) has at most one
 //!   tile. `set_tile` replaces it. The hub draws it inside the owner's card.
-//! - Each owner has at most one widget, display only, which the hub draws
-//!   on the owner's card on Home and in its drawer. `set_widget` replaces it.
+//! - Each owner has at most one widget, which the hub draws on the owner's
+//!   card on Home and in its drawer. `set_widget` replaces it. It shows
+//!   values; a script's widget can also hold sliders.
 //! - Each owner has at most one panel of each kind. Showing a kind again
 //!   replaces that panel and keeps its id, so a caption can update many
 //!   times a second without piling up.
@@ -39,6 +40,7 @@ const MAX_CONTROLS: usize = 16;
 const MAX_CHOICES: usize = 50;
 const MAX_ROWS: usize = 16;
 const MAX_GAUGES: usize = 8;
+const MAX_SLIDERS: usize = 16;
 const MAX_MARKS: u8 = 32;
 const MAX_HISTORY: usize = 120;
 
@@ -71,15 +73,33 @@ pub struct WidgetRow {
     pub value: String,
 }
 
-/// A display-only widget, drawn on the owner's card on the hub's Home: no
-/// switches or buttons, which belong in the tile.
+/// A widget, drawn on the owner's card on the hub's Home: values worth a
+/// glance, and sliders. Switches and buttons belong in the tile.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Widget {
     pub title: String,
     /// Bars drawn above the rows; empty for a plain widget.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gauges: Vec<Gauge>,
+    /// Drawn between the gauges and the rows. Only scripts can set them: a
+    /// new `ui-event` case in the WIT would stop plugins built before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sliders: Vec<Slider>,
     pub rows: Vec<WidgetRow>,
+}
+
+/// A value from 0 to 100 the user drags, such as an app's volume. With
+/// `muted` set it has a mute button. `note` is a line under it, for what is
+/// wrong with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slider {
+    pub id: String,
+    pub label: String,
+    pub value: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// A bar across a widget: `label` and `value` above it, `note` under it,
@@ -158,6 +178,13 @@ pub enum UiEvent {
     Button {
         id: String,
     },
+    /// A widget's slider was moved, or its mute button pressed. Both fields
+    /// are its state after that; `muted` is `None` without a mute button.
+    Slider {
+        id: String,
+        value: u8,
+        muted: Option<bool>,
+    },
     /// An entry of a choice list was picked, or the list was dismissed
     /// (`index` is `None`).
     Choice {
@@ -172,7 +199,8 @@ pub enum UiEvent {
     },
 }
 
-/// What the UI sends back: a [`UiEvent`], and for tile events the owner.
+/// What the UI sends back: a [`UiEvent`], and for tile and widget events the
+/// owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum UiAction {
@@ -184,6 +212,15 @@ pub enum UiAction {
     Button {
         owner: String,
         id: String,
+    },
+    /// Sets a slider's value, its mute button, or both; one left out stays.
+    Slider {
+        owner: String,
+        id: String,
+        #[serde(default)]
+        value: Option<u8>,
+        #[serde(default)]
+        muted: Option<bool>,
     },
     Choice {
         panel: String,
@@ -359,6 +396,27 @@ fn check_widget(widget: &Widget) -> Result<(), CallError> {
             return Err(CallError::Failed("a graph's values are 0 to 100".into()));
         }
     }
+    if widget.sliders.len() > MAX_SLIDERS {
+        return Err(CallError::Failed(format!(
+            "a widget has at most {MAX_SLIDERS} sliders"
+        )));
+    }
+    for (i, s) in widget.sliders.iter().enumerate() {
+        if s.id.is_empty() {
+            return Err(CallError::Failed("a slider needs an id".into()));
+        }
+        if widget.sliders[..i].iter().any(|other| other.id == s.id) {
+            return Err(CallError::Failed(
+                "slider ids must be unique within a widget".into(),
+            ));
+        }
+        check_len("a slider id", &s.id, MAX_TITLE)?;
+        check_len("a slider label", &s.label, MAX_TITLE)?;
+        check_len("a slider note", &s.note, MAX_TITLE)?;
+        if s.value > 100 {
+            return Err(CallError::Failed("a slider's value is 0 to 100".into()));
+        }
+    }
     Ok(())
 }
 
@@ -500,6 +558,33 @@ impl UiProvider for LocalUi {
                     return Err(CallError::Failed(format!("{owner} has no button {id}")));
                 }
                 (owner, UiEvent::Button { id })
+            }
+            UiAction::Slider {
+                owner,
+                id,
+                value,
+                muted,
+            } => {
+                if value.is_some_and(|v| v > 100) {
+                    return Err(CallError::Failed("a slider's value is 0 to 100".into()));
+                }
+                let mut s = self.state.lock().unwrap();
+                let slider = s
+                    .widgets
+                    .get_mut(&owner)
+                    .and_then(|w| w.sliders.iter_mut().find(|s| s.id == id))
+                    .ok_or_else(|| CallError::Failed(format!("{owner} has no slider {id}")))?;
+                if muted.is_some() && slider.muted.is_none() {
+                    return Err(CallError::Failed(format!("slider {id} has no mute button")));
+                }
+                slider.value = value.unwrap_or(slider.value);
+                slider.muted = muted.or(slider.muted);
+                let event = UiEvent::Slider {
+                    id,
+                    value: slider.value,
+                    muted: slider.muted,
+                };
+                (owner, event)
             }
             UiAction::Choice { panel, index } => {
                 let shown = self.take_panel(&panel, PanelKind::ChoiceList)?;
@@ -679,6 +764,81 @@ mod tests {
             note: "Resets in 2 h 48 min".into(),
             history: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn sliders_move_and_mute() {
+        let (ui, seen) = ui();
+        let caller = Caller::new("mixer.lua");
+        let slider = |id: &str, muted| Slider {
+            id: id.into(),
+            label: id.into(),
+            value: 80,
+            muted,
+            note: String::new(),
+        };
+        let mut w = widget();
+        w.sliders = vec![slider("music", Some(false)), slider("light", None)];
+        ui.set_widget(&caller, w.clone()).unwrap();
+        let act = |id: &str, value, muted| {
+            ui.act(UiAction::Slider {
+                owner: "mixer.lua".into(),
+                id: id.into(),
+                value,
+                muted,
+            })
+        };
+        act("music", Some(30), None).unwrap();
+        act("music", None, Some(true)).unwrap();
+        act("light", Some(5), None).unwrap();
+        let shown = ui.snapshot().widgets["mixer.lua"].sliders.clone();
+        assert_eq!((shown[0].value, shown[0].muted), (30, Some(true)));
+        assert_eq!((shown[1].value, shown[1].muted), (5, None));
+        let event = |id: &str, value, muted| {
+            (
+                "mixer.lua".to_string(),
+                ProviderEvent::Ui(UiEvent::Slider {
+                    id: id.into(),
+                    value,
+                    muted,
+                }),
+            )
+        };
+        let want = vec![
+            event("music", 30, Some(false)),
+            event("music", 30, Some(true)),
+            event("light", 5, None),
+        ];
+        assert_eq!(*seen.lock().unwrap(), want);
+
+        assert!(act("music", Some(101), None).is_err());
+        assert!(act("light", None, Some(true)).is_err(), "no mute button");
+        assert!(act("gone", Some(1), None).is_err());
+        assert_eq!(*seen.lock().unwrap(), want, "a refused action is no event");
+
+        let refused = |sliders| {
+            let w = Widget {
+                sliders,
+                ..widget()
+            };
+            ui.set_widget(&caller, w).is_err()
+        };
+        assert!(refused(vec![slider("", None)]));
+        assert!(refused(vec![slider("a", None), slider("a", None)]));
+        assert!(refused(vec![Slider {
+            value: 101,
+            ..slider("a", None)
+        }]));
+        let many = |n: usize| (0..n).map(|i| slider(&i.to_string(), None)).collect();
+        assert!(!refused(many(MAX_SLIDERS)));
+        assert!(refused(many(MAX_SLIDERS + 1)));
+
+        // As the hub sends it.
+        let action: UiAction =
+            serde_json::from_str(r#"{"kind":"slider","owner":"mixer.lua","id":"0","value":7}"#)
+                .unwrap();
+        ui.act(action).unwrap();
+        assert_eq!(ui.snapshot().widgets["mixer.lua"].sliders[0].value, 7);
     }
 
     #[tokio::test]

@@ -133,6 +133,8 @@ impl From<ProviderUiEvent> for types::UiEvent {
         match e {
             ProviderUiEvent::Switch { id, on } => Self::Switch(types::SwitchToggled { id, on }),
             ProviderUiEvent::Button { id } => Self::Button(id),
+            // Only a script's widget has sliders (`Widget::sliders`).
+            ProviderUiEvent::Slider { .. } => unreachable!("a plugin has no sliders"),
             ProviderUiEvent::Choice { panel, index } => {
                 Self::Choice(types::ChoicePicked { panel, index })
             }
@@ -633,6 +635,7 @@ impl From<ui::Widget> for Widget {
         Self {
             title: w.title,
             gauges: Vec::new(),
+            sliders: Vec::new(),
             rows: widget_rows(w.rows),
         }
     }
@@ -643,6 +646,7 @@ impl From<ui::GaugeWidget> for Widget {
         Self {
             title: w.title,
             gauges: w.gauges.into_iter().map(|g| gauge(g, Vec::new())).collect(),
+            sliders: Vec::new(),
             rows: widget_rows(w.rows),
         }
     }
@@ -657,6 +661,7 @@ impl From<ui::GraphWidget> for Widget {
                 .into_iter()
                 .map(|g| gauge(g.gauge, g.history))
                 .collect(),
+            sliders: Vec::new(),
             rows: widget_rows(w.rows),
         }
     }
