@@ -265,6 +265,17 @@ import Testing
         #expect(engine.taps["b"]?.muting == true)
     }
 
+    @Test func aSilentAppThatQuitProvesNothing() throws {
+        let m = try confirmed()
+        engine.heard = false
+        run(m, seconds: Mixer.quiet + Mixer.scanEvery)
+        engine.running = [player(2, "b")]
+        m.refresh()
+        try m.set("b", volume: 50)
+        run(m, seconds: 2 * Mixer.quiet)
+        #expect(m.snapshot.capture == .granted)
+    }
+
     @Test func forgetsAFailureThatNoLongerMatters() throws {
         let m = try confirmed()
         engine.updateError = "no luck"

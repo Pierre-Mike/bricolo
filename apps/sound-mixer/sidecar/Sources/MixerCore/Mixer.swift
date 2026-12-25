@@ -193,8 +193,10 @@ public final class Mixer {
         }
     }
 
-    /// How many apps fell silent since sound last arrived from any.
-    var suspects: Int { doubted.values.filter { $0 >= heardAt }.count }
+    /// How many running apps fell silent since sound last arrived from any.
+    var suspects: Int {
+        groups.filter { app in doubted[app.id].map { $0 >= heardAt } ?? false }.count
+    }
 
     /// Whether a tap may mute an app before sound has arrived from it. To mute
     /// is what the user asked for at a gain of 0, sound or not.
