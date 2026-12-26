@@ -119,6 +119,23 @@ class PingTest(unittest.TestCase):
 
 
 
+class TrafficTest(unittest.TestCase):
+    DUMP = ("privkey\tpubkey\t51820\toff\n"
+            "peerkey\t(none)\t1.1.1.1:51820\t0.0.0.0/0\t1765370000\t5000000\t1000000\t25\n")
+
+    def test_parse_transfer(self):
+        self.assertEqual(wg.parse_transfer(self.DUMP), (5_000_000, 1_000_000))
+        two = self.DUMP + "p2\t(none)\t2.2.2.2:51820\t10.0.0.0/8\t0\t10\t20\toff\n"
+        self.assertEqual(wg.parse_transfer(two), (5_000_010, 1_000_020))
+        self.assertIsNone(wg.parse_transfer("down"))
+        self.assertIsNone(wg.parse_transfer(""))
+
+    def test_average_bps(self):
+        self.assertEqual(wg.average_bps((100, 0, 0), (110, 1_250_000, 125_000)), (1_000_000, 100_000))
+        self.assertIsNone(wg.average_bps((100, 0, 0), (100, 10, 10)))
+        self.assertIsNone(wg.average_bps((100, 500, 0), (110, 10, 0)))
+
+
 class WatcherTest(unittest.TestCase):
     def test_parse_ps(self):
         ps = (" 101 /Applications/Microsoft Teams.app/Contents/MacOS/MSTeams\n"

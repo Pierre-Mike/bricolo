@@ -1,7 +1,8 @@
 //! wireguard: the hub tile and widget for the WireGuard sidecar on
 //! 127.0.0.1:8810. The tile switches the tunnel on and off, picks a server,
-//! ranks the servers by ping and imports a .conf. The widget shows the
-//! tunnel, the server, the ping and whether Microsoft answers.
+//! ranks the servers by ping and imports a .conf. The widget
+//! draws the route from this Mac through the server to Microsoft, and where
+//! it breaks.
 //!
 //! `domain.rs` holds the logic as plain functions, tested with
 //! `cargo test`. This file is the adapter: it calls the capabilities and
@@ -26,8 +27,11 @@ wit_bindgen::generate!({
 use bricolo::stdlib::log::{self, Level};
 use bricolo::stdlib::types::{CallError, UiEvent};
 use bricolo::stdlib::{http, timer, ui};
-use domain::{Call, Link, Notice, TileView, Watch};
+use domain::{Call, Link, Notice, Route, TileView, Tone, Watch};
 use serde_json::Value;
+
+/// The widget's route, and the rows under it.
+type WidgetView = (Route, Vec<(String, String)>);
 
 static SETTINGS: OnceLock<domain::Settings> = OnceLock::new();
 
@@ -36,7 +40,7 @@ struct State {
     watch: Watch,
     /// What was drawn last, so unchanged content is not sent again.
     tile: Option<TileView>,
-    widget: Option<Vec<(String, String)>>,
+    widget: Option<WidgetView>,
     /// A request to the sidecar is running.
     in_flight: bool,
     /// The pending `/status` poll.
@@ -139,6 +143,41 @@ fn apply_status(answer: &Value) {
     }
 }
 
+fn ui_tone(tone: Tone) -> ui::Tone {
+    match tone {
+        Tone::Ok => ui::Tone::Ok,
+        Tone::Warn => ui::Tone::Warn,
+        Tone::Error => ui::Tone::Error,
+        Tone::Idle => ui::Tone::Idle,
+    }
+}
+
+fn ui_route(r: &Route) -> ui::Route {
+    let stop = |icon, label: &str| ui::RouteStop {
+        icon,
+        label: label.into(),
+    };
+    ui::Route {
+        stops: vec![
+            stop(ui::RouteIcon::Computer, "Mac"),
+            stop(ui::RouteIcon::Shield, &r.server),
+            stop(ui::RouteIcon::Cloud, "Microsoft"),
+        ],
+        hops: r
+            .hops
+            .iter()
+            .map(|(tone, value)| ui::RouteHop {
+                tone: ui_tone(*tone),
+                value: value.clone(),
+            })
+            .collect(),
+        tone: ui_tone(r.tone),
+        note: r.note.clone(),
+        detail: r.detail.clone(),
+        switch_id: Some(domain::TUNNEL.into()),
+    }
+}
+
 /// Sends the tile and the widget when they changed, or the tile always with
 /// `force` (after a switch click, so the switch snaps back to real state).
 fn draw(force: bool) {
@@ -146,7 +185,7 @@ fn draw(force: bool) {
         let st = state();
         let link = &st.watch.link;
         let tile = domain::tile_view(link, now());
-        let widget = domain::widget_rows(link);
+        let widget = (domain::route(link, now()), domain::widget_rows(link));
         let tile = (force || st.tile.as_ref() != Some(&tile)).then_some(tile);
         let widget = (st.widget.as_ref() != Some(&widget)).then_some(widget);
         (tile, widget)
@@ -187,9 +226,10 @@ fn draw(force: bool) {
             ),
         }
     }
-    if let Some(rows) = widget {
-        let drawn = ui::set_widget(&ui::Widget {
+    if let Some((route, rows)) = widget {
+        let drawn = ui::set_route_widget(&ui::RouteWidget {
             title: domain::TITLE.into(),
+            route: ui_route(&route),
             rows: rows
                 .iter()
                 .map(|(label, value)| ui::WidgetRow {
@@ -199,7 +239,7 @@ fn draw(force: bool) {
                 .collect(),
         });
         match drawn {
-            Ok(()) => state().widget = Some(rows),
+            Ok(()) => state().widget = Some((route, rows)),
             Err(e) => log::write(
                 Level::Warn,
                 &format!("cannot set the widget: {}", error_name(&e)),

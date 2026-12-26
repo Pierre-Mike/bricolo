@@ -731,6 +731,121 @@ p.error {
   white-space: nowrap;
 }
 
+/* A route (js/widget.js): stops joined by lines, their names under them,
+   then the state in words. Color never stands alone: a working line is
+   solid, a waiting or broken one dashed, an idle one dotted. */
+.route {
+  display: grid;
+  gap: var(--sp-5);
+}
+
+.route-line {
+  display: flex;
+  align-items: center;
+  padding-top: var(--sp-2);
+}
+
+.route-stop {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.route-hop {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: 0 var(--sp-2);
+  border-top: 2px dotted var(--track-off);
+}
+
+.route-hop.ok {
+  border-top: 2px solid var(--ok);
+}
+
+.route-hop.warn {
+  border-top: 2px dashed var(--warn);
+}
+
+.route-hop.error {
+  border-top: 2px dashed var(--err);
+}
+
+.route-hop b {
+  position: absolute;
+  right: 0;
+  bottom: var(--sp-2);
+  left: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-labels {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  text-align: center;
+}
+
+.route-labels span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-labels span:first-child {
+  text-align: left;
+}
+
+.route-labels span:last-child {
+  text-align: right;
+}
+
+.route-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-5);
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+
+.route-note {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.route-note.warn {
+  color: var(--warn-text);
+}
+
+.route-note.error {
+  color: var(--err-text);
+}
+
+.route-note.idle {
+  color: var(--muted);
+}
+
+.route + .widget-rows,
+.route + .gauges {
+  margin-top: var(--sp-5);
+}
+
 /* Gauges (js/widget.js): label and value, a bar of equal segments with a
    line at now, a note. They span the card, above the rows. */
 .gauges {
