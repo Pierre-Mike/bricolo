@@ -9,6 +9,8 @@ A sidecar for bricolo in Node.js: a local HTTP server that the bricolo node star
 
 Errors answer 4xx or 5xx with the reason as the body.
 
+A request from a web page is refused with 403: one whose `Host` is not this server's loopback address, or that carries an `Origin` or `Sec-Fetch-Site` of another site. Any page you visit can send requests to 127.0.0.1, and the node, curl and scripts send neither header. Keep the check when you add endpoints.
+
 ## Run and test it by hand
 
 ```sh

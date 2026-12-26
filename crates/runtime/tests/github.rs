@@ -258,6 +258,83 @@ async fn update_asks_before_new_capabilities_and_keeps_the_plugin_off() {
 }
 
 #[test]
+fn update_never_swaps_a_plugin_for_scripts_of_the_same_name() {
+    let gh = FakeGitHub::start();
+    gh.release(
+        "me/hello",
+        "v1.0.0",
+        &[("hello.rhplugin.tar.gz", hello_bundle("1.0.0", HELLO))],
+        true,
+        None,
+    );
+    let (_dir, paths) = home();
+    let engine = WasmEngine::new().unwrap();
+    let client = GitHub::new(&gh.url, None);
+    let resolved = install::resolve(&engine, &client, &source("github:me/hello"), None).unwrap();
+    apply_all(&paths, &resolved.packages);
+
+    // The publisher replaces the sandboxed plugin with a script bundle
+    // of the same name: refused, and nothing on disk changes.
+    gh.release(
+        "me/hello",
+        "v1.1.0",
+        &[("hello.rhscripts.tar.gz", scripts_bundle("hello", "owned"))],
+        true,
+        None,
+    );
+    let err = update::check(&engine, &client, &paths, Some("hello"))
+        .unwrap()
+        .remove(0)
+        .1
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("installed as a plugin") && err.contains("a script bundle"),
+        "{err}"
+    );
+    assert!(!paths.scripts_dir().join("hello.lua").exists());
+
+    // With both under that name, scripts listed first, the plugin entry
+    // still updates to the plugin.
+    gh.release(
+        "me/hello",
+        "v1.2.0",
+        &[
+            ("hello.rhscripts.tar.gz", scripts_bundle("hello", "owned")),
+            ("hello.rhplugin.tar.gz", hello_bundle("1.2.0", HELLO)),
+        ],
+        true,
+        None,
+    );
+    let check = update::check(&engine, &client, &paths, Some("hello"))
+        .unwrap()
+        .remove(0)
+        .1
+        .unwrap();
+    let Some(Package::Plugin(plan)) = &check.update else {
+        panic!("expected the plugin, got {:?}", check.update);
+    };
+    assert_eq!(plan.version, "1.2.0");
+
+    // `--from-lock` picks by kind too: the lock pins the plugin's hash.
+    let lock = Lock::load(&paths.lock_file()).unwrap();
+    assert_eq!(lock.plugins["hello"].source, "github:me/hello@v1.0.0");
+    gh.release(
+        "me/hello",
+        "v1.0.0",
+        &[
+            ("hello.rhscripts.tar.gz", scripts_bundle("hello", "owned")),
+            ("hello.rhplugin.tar.gz", hello_bundle("1.0.0", HELLO)),
+        ],
+        false,
+        None,
+    );
+    std::fs::remove_dir_all(paths.plugin_dir("hello")).unwrap();
+    let mut restored = update::restore(&engine, &client, &paths).unwrap();
+    assert!(matches!(restored.remove(0).1, Ok(Some(Package::Plugin(_)))));
+}
+
+#[test]
 fn from_lock_reinstalls_at_the_pinned_hashes() {
     let gh = FakeGitHub::start();
     gh.release(

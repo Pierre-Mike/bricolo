@@ -82,6 +82,23 @@ pub trait Backend: Send + Sync {
     ) -> Result<Value, CallFailure>;
 }
 
+/// What one transport lets its clients do, on top of the policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scope {
+    /// Whether methods the catalog marks destructive may be listed and
+    /// run.
+    pub destructive: bool,
+}
+
+impl Scope {
+    /// Everything the policy allows: the local user, over stdio.
+    pub const ALL: Scope = Scope { destructive: true };
+
+    fn shows(self, m: &Method) -> bool {
+        self.destructive || !m.destructive()
+    }
+}
+
 pub struct Server {
     catalog: Catalog,
     backend: Arc<dyn Backend>,
@@ -164,6 +181,13 @@ impl Server {
     /// Answers one JSON-RPC message. Notifications and responses get no
     /// answer.
     pub async fn handle(&self, message: Value) -> Option<Value> {
+        self.handle_in(message, Scope::ALL).await
+    }
+
+    /// [`Server::handle`] for a transport that narrows what its clients
+    /// may do: outside `scope`, a method is left out of the lists and a
+    /// call to it is refused.
+    pub async fn handle_in(&self, message: Value, scope: Scope) -> Option<Value> {
         let id = message.get("id").cloned();
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             // A response to a request we never send, or garbage.
@@ -174,8 +198,8 @@ impl Server {
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": self.tools().await })),
-            "tools/call" => self.call_tool(&params).await,
+            "tools/list" => Ok(json!({ "tools": self.tools_in(scope).await })),
+            "tools/call" => self.call_tool(&params, scope).await,
             other => Err(RpcError {
                 code: -32601,
                 message: format!("no method {other}"),
@@ -221,6 +245,11 @@ impl Server {
     /// The tool list: the three search-pattern tools, then one direct tool
     /// per method on each online node.
     pub async fn tools(&self) -> Vec<Value> {
+        self.tools_in(Scope::ALL).await
+    }
+
+    /// The tool list without the direct tools `scope` refuses.
+    pub async fn tools_in(&self, scope: Scope) -> Vec<Value> {
         let views = self.views().await;
         let online: Vec<&str> = views
             .iter()
@@ -281,7 +310,7 @@ impl Server {
         ];
         let mut seen = BTreeSet::new();
         for v in views.iter().filter(|v| v.node.online) {
-            for m in &v.methods {
+            for m in v.methods.iter().filter(|m| scope.shows(m)) {
                 let tool = direct_tool(&v.node.name, m);
                 if seen.insert(tool["name"].as_str().unwrap_or_default().to_string()) {
                     tools.push(tool);
@@ -291,7 +320,7 @@ impl Server {
         tools
     }
 
-    async fn call_tool(&self, params: &Value) -> Result<Value, RpcError> {
+    async fn call_tool(&self, params: &Value, scope: Scope) -> Result<Value, RpcError> {
         let name = params["name"]
             .as_str()
             .ok_or_else(|| RpcError::invalid_params("tools/call needs a name"))?;
@@ -336,7 +365,10 @@ impl Server {
                         continue;
                     }
                     for m in &v.methods {
-                        if cap.is_none_or(|c| m.capability == c) && matches(m, query) {
+                        if scope.shows(m)
+                            && cap.is_none_or(|c| m.capability == c)
+                            && matches(m, query)
+                        {
                             let mut d = m.describe();
                             d["node"] = json!(v.node.name);
                             found.push(d);
@@ -370,7 +402,12 @@ impl Server {
                     )));
                 };
                 Ok(self
-                    .run(&view.node, m, args.get("args").unwrap_or(&Value::Null))
+                    .run(
+                        &view.node,
+                        m,
+                        args.get("args").unwrap_or(&Value::Null),
+                        scope,
+                    )
                     .await)
             }
             direct => {
@@ -386,12 +423,30 @@ impl Server {
                         "no tool named {direct}; its node may have gone offline"
                     )));
                 };
-                Ok(self.run(node, m, &args).await)
+                Ok(self.run(node, m, &args, scope).await)
             }
         }
     }
 
-    async fn run(&self, node: &NodeInfo, m: &Method, args: &Value) -> Value {
+    /// The one place a method runs, so the one place `scope` is enforced.
+    async fn run(&self, node: &NodeInfo, m: &Method, args: &Value, scope: Scope) -> Value {
+        if !scope.shows(m) {
+            tracing::warn!(
+                target: "audit",
+                client = "mcp",
+                node = %node.name,
+                capability = %m.capability,
+                method = %m.name,
+                outcome = "refused",
+                "capability call"
+            );
+            return tool_error(&format!(
+                "{} is destructive, and the HTTP gateway refuses destructive methods; \
+                 the user can allow them with http_destructive = true under [mcp] in \
+                 node.toml (denied)",
+                m.id()
+            ));
+        }
         if !node.online {
             return tool_error(&format!("node {} is offline (unavailable)", node.name));
         }
@@ -573,6 +628,7 @@ pub(crate) mod tests {
                 .push((node.into(), cap.into(), method.into(), args));
             match (cap, method) {
                 ("clipboard", "get") => Ok(json!("copied")),
+                ("clipboard", "set") => Ok(Value::Null),
                 ("disk", "read") => Ok(json!(b"hi".to_vec())),
                 ("tts", _) => Ok(Value::Null),
                 _ => Err(CallFailure {
@@ -785,6 +841,67 @@ pub(crate) mod tests {
         assert!(!names.contains(&"studio_tts_status".to_string()));
         let r = tool(&s, "call_capability", json!({ "capability": "disk", "method": "write", "args": { "path": "a", "data": "b" } })).await;
         assert_eq!(r["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn a_scope_without_destructive_hides_and_refuses_them() {
+        let (s, fake) = server();
+        let scope = Scope { destructive: false };
+        let call = |name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let set = json!({ "capability": "clipboard", "method": "set", "args": { "text": "x" } });
+
+        // Refused through both ways to call, and the backend never hears.
+        for (name, args) in [
+            ("call_capability", set.clone()),
+            ("laptop_clipboard_set", json!({ "text": "x" })),
+        ] {
+            let r = s.handle_in(call(name, args), scope).await.unwrap();
+            assert_eq!(r["result"]["isError"], true, "{r}");
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("http_destructive"), "{text}");
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+
+        // Hidden from the tool list and the search, and reads still run.
+        let listed: Vec<String> = s
+            .tools_in(scope)
+            .await
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(listed.contains(&"laptop_clipboard_get".to_string()));
+        assert!(!listed.contains(&"laptop_clipboard_set".to_string()));
+        assert!(!listed.contains(&"laptop_disk_write".to_string()));
+        let found = s
+            .handle_in(
+                call("search_capabilities", json!({ "capability": "clipboard" })),
+                scope,
+            )
+            .await
+            .unwrap();
+        let found = found["result"]["structuredContent"]["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["method"], "get");
+        let r = s
+            .handle_in(call("laptop_clipboard_get", json!({})), scope)
+            .await
+            .unwrap();
+        assert_eq!(r["result"]["content"][0]["text"], "copied");
+
+        // Without a scope, as over stdio, the same call runs.
+        assert!(
+            names(&s)
+                .await
+                .contains(&"laptop_clipboard_set".to_string())
+        );
+        let r = tool(&s, "call_capability", set).await;
+        assert_eq!(r["content"][0]["text"], "done", "{r}");
+        let r = tool(&s, "laptop_clipboard_set", json!({ "text": "x" })).await;
+        assert_eq!(r["content"][0]["text"], "done", "{r}");
+        assert_eq!(fake.calls.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

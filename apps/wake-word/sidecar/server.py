@@ -344,8 +344,28 @@ def write_wav(path, pcm):
 listener = Listener()
 
 
+def refused(headers, port):
+    """Why a request is not answered, or None. Any web page the user visits
+    can send requests to 127.0.0.1, so the Host header must be this server's
+    loopback address (a page that got here through DNS rebinding sends its
+    own name), and a request the browser marks as coming from another site,
+    with Origin or Sec-Fetch-Site, is refused. The node, curl and scripts
+    send neither header."""
+    names = ("127.0.0.1", "localhost", "[::1]")
+    if (headers.get("Host") or "").lower() not in [f"{n}:{port}" for n in names]:
+        return "loopback only: the Host header is not this sidecar's address"
+    origin = headers.get("Origin")
+    if origin is not None and origin.lower() not in [f"http://{n}:{port}" for n in names]:
+        return "cross-site request refused"
+    if (headers.get("Sec-Fetch-Site") or "none").lower() not in ("same-origin", "none"):
+        return "cross-site request refused"
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if not self.allowed():
+            return
         if self.path == "/health":
             self.reply(200, json.dumps({"ready": True}), "application/json")
         elif self.path == "/status":
@@ -354,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, "no such endpoint\n")
 
     def do_POST(self):
+        if not self.allowed():
+            return
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(min(length, 1024)).decode("utf-8", "replace").strip()
         if self.path == "/enable":
@@ -364,6 +386,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, "no such endpoint\n")
             return
         self.reply(200, json.dumps(listener.status()), "application/json")
+
+    def allowed(self):
+        why = refused(self.headers, self.server.server_address[1])
+        if why:
+            self.close_connection = True  # the body stays unread
+            self.reply(403, json.dumps({"error": why}), "application/json")
+        return not why
 
     def reply(self, status, body, content_type="text/plain; charset=utf-8"):
         data = body.encode("utf-8")

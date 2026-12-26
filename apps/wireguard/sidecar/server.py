@@ -528,8 +528,28 @@ class Engine:
 ENGINE = None
 
 
+def refused(headers, port):
+    """Why a request is not answered, or None. Any web page the user visits
+    can send requests to 127.0.0.1, so the Host header must be this server's
+    loopback address (a page that got here through DNS rebinding sends its
+    own name), and a request the browser marks as coming from another site,
+    with Origin or Sec-Fetch-Site, is refused. The node, curl and scripts
+    send neither header."""
+    names = ("127.0.0.1", "localhost", "[::1]")
+    if (headers.get("Host") or "").lower() not in [f"{n}:{port}" for n in names]:
+        return "loopback only: the Host header is not this sidecar's address"
+    origin = headers.get("Origin")
+    if origin is not None and origin.lower() not in [f"http://{n}:{port}" for n in names]:
+        return "cross-site request refused"
+    if (headers.get("Sec-Fetch-Site") or "none").lower() not in ("same-origin", "none"):
+        return "cross-site request refused"
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if not self.allowed():
+            return
         e = ENGINE
         if self.path == "/health":
             return self.json(200, {"ready": e is not None})
@@ -544,6 +564,8 @@ class Handler(BaseHTTPRequestHandler):
         self.text(404, "no such endpoint")
 
     def do_POST(self):
+        if not self.allowed():
+            return
         e = ENGINE
         body = self.body()
         if body is None:
@@ -577,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json(200, e.status())
 
     def do_PUT(self):
+        if not self.allowed():
+            return
         if self.path != "/settings":
             return self.text(404, "no such endpoint")
         body = self.body()
@@ -589,6 +613,13 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, settings)
         except ValueError as err:
             self.text(400, str(err))
+
+    def allowed(self):
+        why = refused(self.headers, self.server.server_address[1])
+        if why:
+            self.close_connection = True  # the body stays unread
+            self.json(403, {"error": why})
+        return not why
 
     def body(self):
         length = int(self.headers.get("Content-Length") or 0)

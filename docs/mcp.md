@@ -51,11 +51,12 @@ A gateway sees its own node and its direct peers. A peer's peers stay out of vie
 
 Only the methods in `remote_capabilities!` in `crates/mesh/src/capabilities.rs` run from a JSON call. Today these are `tts`, `speech.transcribe`, `disk`, `clipboard`, `notify`, `claude-code`, and the computer-use capabilities `accessibility`, `process`, `device`, `scripting` and `virtual-screen` ([computer-use.md](computer-use.md)). Adding a capability to that table (see "Adding a capability to the mesh" in docs/mesh.md) makes it a tool too.
 
-Three checks decide whether a call runs:
+Four checks decide whether a call runs:
 
 1. The gateway's policy, `[mcp] allow` and `deny` in node.toml.
-2. On this node, the gateway's disk grants, `[mcp] grants`. Without one, every disk call on this node is denied.
-3. On a peer, that peer's `peers.toml` entry for this node: its allow list and its disk grants.
+2. Over HTTP, `[mcp] http_destructive`. While it is `false`, the default, the HTTP gateway refuses every destructive method. See "Destructive methods over HTTP" below.
+3. On this node, the gateway's disk grants, `[mcp] grants`. Without one, every disk call on this node is denied.
+4. On a peer, that peer's `peers.toml` entry for this node: its allow list and its disk grants.
 
 Methods that can lose work or cut the agent off carry `destructiveHint`, so a client asks the user before each call: `process.stop` and `kill`, `device.lock`, `sleep` and `set-wifi`, every `scripting.run-*`, `virtual-screen.launch` and `destroy`, `claude-code.start`, `send` and `stop`, and the writes (`disk.write`, `clipboard.set`, `set-image`, `set-files`). Reads such as `accessibility.snapshot`, `find`, `wait`, `process.list` and `device.volume` carry `readOnlyHint`. Clicks and typing carry neither: they change an app, so the agent follows the rules in [computer-use.md](computer-use.md) and asks before anything that sends, buys or deletes.
 
@@ -70,6 +71,7 @@ deny = ["*.disk.write"]
 grants = ["disk:~/Notes", "disk:read:~/Documents"]
 shell = ["/usr/bin/xterm"]  # programs virtual-screen.launch may start
 origins = []                # browser origins allowed over HTTP
+http_destructive = false    # true lets HTTP clients run destructive methods
 ```
 
 A policy pattern is `node`, `node.capability` or `node.capability.method`, and any part may be `*`: `studio` is every method on the node named studio, `*.clipboard` is the clipboard on every node, and `laptop.disk.write` is one method. A method is allowed when an `allow` pattern matches and no `deny` pattern does. Changes need a restart of `bricolo run`.
@@ -93,7 +95,39 @@ To reach it from Claude on the web or the phone:
 3. Run `bricolo mcp funnel`. It runs `tailscale funnel --bg --https=443 8790` and prints `https://<machine>.<tailnet>.ts.net/mcp/<token>`. If this machine already publishes something on 443, check `tailscale funnel status` and pass `--port 8443` or `--port 10000` (the other ports Funnel allows) so the old config stays.
 4. In Claude, add that URL as a custom connector.
 
-Anyone with the URL can use the gateway, so treat it as a password. `bricolo mcp funnel --off` (with the same `--port`) stops publishing it, and `bricolo mcp url` prints every address again. Claude asks before each connector call unless you allow the tool.
+Anyone with the URL can use the gateway, so treat it as a password. Until you set `http_destructive`, a leaked URL cannot run a destructive method. `bricolo mcp funnel --off` (with the same `--port`) stops publishing it, and `bricolo mcp url` prints every address again. Claude asks before each connector call unless you allow the tool.
+
+### Destructive methods over HTTP
+
+The token is the only thing between the HTTP gateway and its caller, and with Funnel it sits in a public URL. So the HTTP gateway refuses the methods marked destructive (the list under "What the agent can call") unless node.toml says:
+
+```toml
+[mcp]
+http_destructive = true
+```
+
+While the key is `false` or missing:
+
+- `tools/list` and `search_capabilities` leave the destructive methods out over HTTP.
+- A call to one, through `call_capability` or its direct tool, comes back as a tool error that names the key. The method never runs, and the audit log records the call with `outcome="refused"`.
+- Everything else works as before, such as `clipboard.get`, `disk.read` and `accessibility.snapshot`.
+
+`bricolo mcp` over the control socket is not affected: only the local user reaches it, so Claude Code and Claude Desktop keep every method. To let an HTTP client run some destructive methods and not others, set the key and list the rest in `deny`.
+
+### Limits
+
+The HTTP gateway bounds what a client can hold open:
+
+| Limit | Value |
+|---|---|
+| Time to send a request's headers | 10 seconds, then the connection closes. An idle kept-alive connection closes the same way. |
+| Time to send a request's body | 30 seconds, then `408` |
+| Request body | 4 MiB, then `413` |
+| Connections at once, event streams included | 64. More wait until one ends. |
+
+Nothing times an answer, so a slow call and the event stream stay open as long as the client does.
+
+The node warns at start when `listen` is not a loopback address, because the token then crosses the network in plain HTTP.
 
 ## Audit log
 
@@ -113,7 +147,7 @@ INFO audit: capability call client="mcp" node=studio capability=disk method=read
 | `crates/mcp/src/policy.rs` | The `allow` and `deny` patterns |
 | `crates/mcp/src/server.rs` | Answers MCP messages against a `Backend` of nodes, and watches the tool list for `list_changed` |
 | `crates/mcp/src/stdio.rs` | One JSON-RPC message per line; requests run concurrently |
-| `crates/mcp/src/http.rs` | Streamable HTTP with hyper: token, Origin check, event stream |
+| `crates/mcp/src/http.rs` | Streamable HTTP with hyper: token, Origin check, event stream, the destructive switch, timeouts and the connection cap |
 | `crates/node/src/gateway.rs` | `[mcp]`, and the backend over this node's providers and the mesh |
 | `crates/node/src/mcp.rs` | `bricolo mcp`: the stdio bridge, `token`, `url`, `funnel` and `connect` |
 | `crates/mesh/src/capabilities.rs` | `METHODS`, `dispatch_remote` for JSON calls to a named peer, and `mesh.methods` |

@@ -228,6 +228,7 @@ pub fn install_from_lock(paths: &Paths, yes: bool) -> Result<ExitCode> {
 }
 
 /// `bricolo update [name]`: newer GitHub releases of what plugins.lock lists.
+/// A script bundle updates only after a yes (`-y`, or at the prompt).
 /// A plugin whose new version asks for a capability you haven't granted
 /// installs, but stays off until you approve (`-y`, or yes at the prompt).
 pub fn update(paths: &Paths, name: Option<&str>, yes: bool) -> Result<ExitCode> {
@@ -262,9 +263,19 @@ pub fn update(paths: &Paths, name: Option<&str>, yes: bool) -> Result<ExitCode> 
         println!("{name}: {} -> {}", check.current, check.latest);
         match package {
             Package::Scripts(plan) => {
+                // Scripts run outside the sandbox, so a new version is
+                // never applied unseen: the list above, then a yes.
                 print_scripts(paths, plan);
-                install::apply_scripts(paths, plan)?;
-                println!("updated {name} to {}", check.latest);
+                if yes || confirm("Update these scripts?")? {
+                    install::apply_scripts(paths, plan)?;
+                    println!("updated {name} to {}", check.latest);
+                } else {
+                    println!(
+                        "{name} stays at {}; run `bricolo update {name} -y` to update it",
+                        check.current
+                    );
+                    code = ExitCode::FAILURE;
+                }
             }
             Package::Plugin(plan) => {
                 for cap in &check.added {
