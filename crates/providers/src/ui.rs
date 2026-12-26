@@ -43,6 +43,7 @@ const MAX_GAUGES: usize = 8;
 const MAX_SLIDERS: usize = 16;
 const MAX_MARKS: u8 = 32;
 const MAX_HISTORY: usize = 120;
+const MAX_STOPS: usize = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switch {
@@ -85,7 +86,63 @@ pub struct Widget {
     /// new `ui-event` case in the WIT would stop plugins built before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sliders: Vec<Slider>,
+    /// Drawn above the rest. The Home card then shows only the route, and
+    /// the drawer everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
     pub rows: Vec<WidgetRow>,
+}
+
+/// How a hop, or a whole route, is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tone {
+    Ok,
+    /// Working on it, or working badly.
+    Warn,
+    Error,
+    /// Off, or not known.
+    #[default]
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RouteIcon {
+    Computer,
+    Server,
+    Shield,
+    Cloud,
+    Home,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteStop {
+    pub icon: RouteIcon,
+    pub label: String,
+}
+
+/// The line between two stops, with a short value above it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteHop {
+    pub tone: Tone,
+    #[serde(default)]
+    pub value: String,
+}
+
+/// A path of 2 to [`MAX_STOPS`] stops with a hop between each pair, that
+/// shows where it breaks. `switch_id` names the tile's switch that turns it
+/// on and off, which the hub shows at the top of the card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub stops: Vec<RouteStop>,
+    pub hops: Vec<RouteHop>,
+    pub tone: Tone,
+    pub note: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_id: Option<String>,
 }
 
 /// A value from 0 to 100 the user drags, such as an app's volume. With
@@ -417,7 +474,33 @@ fn check_widget(widget: &Widget) -> Result<(), CallError> {
             return Err(CallError::Failed("a slider's value is 0 to 100".into()));
         }
     }
-    Ok(())
+    widget.route.as_ref().map_or(Ok(()), check_route)
+}
+
+fn check_route(route: &Route) -> Result<(), CallError> {
+    if !(2..=MAX_STOPS).contains(&route.stops.len()) {
+        return Err(CallError::Failed(format!(
+            "a route has 2 to {MAX_STOPS} stops"
+        )));
+    }
+    if route.hops.len() + 1 != route.stops.len() {
+        return Err(CallError::Failed(
+            "a route has one hop fewer than its stops".into(),
+        ));
+    }
+    for stop in &route.stops {
+        check_len("a stop label", &stop.label, MAX_TITLE)?;
+    }
+    for hop in &route.hops {
+        check_len("a hop value", &hop.value, MAX_TITLE)?;
+    }
+    check_len("the route's note", &route.note, MAX_TITLE)?;
+    check_len("the route's detail", &route.detail, MAX_TITLE)?;
+    check_len(
+        "the route's switch id",
+        route.switch_id.as_deref().unwrap_or_default(),
+        MAX_TITLE,
+    )
 }
 
 fn check_panel(panel: &Panel) -> Result<(), CallError> {
@@ -874,6 +957,78 @@ mod tests {
         ui.set_widget(&caller, w.clone()).unwrap();
         let json = serde_json::to_value(&ui.snapshot().widgets["mac"]).unwrap();
         assert_eq!(json["gauges"][0]["history"], serde_json::json!([3, 40, 97]));
+    }
+
+    fn route(stops: usize, hops: usize) -> Route {
+        Route {
+            stops: vec![
+                RouteStop {
+                    icon: RouteIcon::Computer,
+                    label: "Mac".into(),
+                };
+                stops
+            ],
+            hops: vec![
+                RouteHop {
+                    tone: Tone::Ok,
+                    value: "38 ms".into(),
+                };
+                hops
+            ],
+            tone: Tone::Warn,
+            note: "Connecting…".into(),
+            detail: String::new(),
+            switch_id: Some("tunnel".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn routes_ride_on_the_widget() {
+        let (ui, _) = ui();
+        let caller = Caller::new("wg");
+        let mut w = widget();
+        w.route = Some(route(3, 2));
+        ui.set_widget(&caller, w.clone()).unwrap();
+        assert_eq!(ui.snapshot().widgets["wg"], w);
+        let json = serde_json::to_value(&w).unwrap();
+        assert_eq!(json["route"]["stops"][0]["icon"], "computer");
+        assert_eq!(json["route"]["hops"][1]["tone"], "ok");
+        assert_eq!(json["route"]["tone"], "warn");
+        assert_eq!(json["route"]["switch_id"], "tunnel");
+        let plain = serde_json::to_value(widget()).unwrap();
+        assert!(
+            plain.get("route").is_none(),
+            "plain widgets stay as they were"
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_routes_are_refused() {
+        let (ui, _) = ui();
+        let caller = Caller::new("p");
+        let long = "x".repeat(MAX_TITLE + 1);
+        let mut long_label = route(2, 1);
+        long_label.stops[0].label = long.clone();
+        let mut long_value = route(2, 1);
+        long_value.hops[0].value = long.clone();
+        let long_note = Route {
+            note: long,
+            ..route(2, 1)
+        };
+        for bad in [
+            route(0, 0),
+            route(1, 0),
+            route(3, 3),
+            route(3, 1),
+            route(MAX_STOPS + 1, MAX_STOPS),
+            long_label,
+            long_value,
+            long_note,
+        ] {
+            let mut w = widget();
+            w.route = Some(bad);
+            assert!(ui.set_widget(&caller, w).is_err());
+        }
     }
 
     #[tokio::test]

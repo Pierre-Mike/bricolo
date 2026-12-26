@@ -10,7 +10,7 @@ Then open http://localhost:8770/dev/hub.html, or a panel at http://localhost:877
 
 | File | What it does |
 |---|---|
-| `fixtures.js` | The data: 8 plugins and 3 scripts from `apps/` and `examples/apps`, their tiles, widgets, settings and hotkeys, 3 sidecars, 2 mesh peers, the macOS grants and the capability catalog, and what each source writes to the log |
+| `fixtures.js` | The data: 9 plugins and 3 scripts from `apps/` and `examples/apps`, their tiles, widgets, settings and hotkeys, 3 sidecars, 2 mesh peers, the macOS grants and the capability catalog, and what each source writes to the log |
 | `fake-tauri.js` | `window.__TAURI__`: the commands bricolo-ui registers (`snapshot`, `request`, `start_node`, `hide_hub`, `panel_current`, `dismiss_panel`), the node's answers to every request the hub sends, and the `node`, `status`, `ui`, `logs`, `log` and `panel` events |
 | `serve.py` | A standard-library server for `crates/ui` that sends `Cache-Control: no-store` |
 | `hub.html`, `panel.html` | Copies of `ui/index.html` and `ui/panel.html` that load the two scripts first and the real CSS and modules through `../ui/`. Keep their bodies the same as the originals |
@@ -36,6 +36,7 @@ The fake acts like a node. A new log line arrives every second or two, the world
 | `?state=empty` | A node with no plugins, scripts, sidecars or mesh |
 | `?view=<name>` | Opens on `home`, `apps`, `sidecars`, `library`, `mesh` or `logs`, like `bricolo-ui --view` |
 | `?recording=1` | dictation holds the microphone, so the Recording badge shows |
+| `?wg=<state>` | The WireGuard card's tunnel: `up` (the default), `degraded`, `connecting`, `down`, `failed` or `offline` |
 | `?quiet=1` | No new log lines and no moving widgets, for screenshots that stay the same |
 | `?kind=<kind>` | panel.html only: `caption`, `toast`, `choice` (or `choice-list`) or `review`, at the size bricolo-ui gives that window |
 

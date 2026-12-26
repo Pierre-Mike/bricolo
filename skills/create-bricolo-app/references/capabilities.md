@@ -1361,6 +1361,65 @@ interface ui {
     rows: list<widget-row>,
   }
 
+  /// How a hop, or a whole route, is doing. The hub picks the colors.
+  enum tone {
+    ok,
+    /// Working on it, or working badly.
+    warn,
+    error,
+    /// Off, or not known.
+    idle,
+  }
+
+  enum route-icon {
+    computer,
+    server,
+    shield,
+    cloud,
+    home,
+  }
+
+  /// A place on a route, drawn as an icon with its name under it.
+  record route-stop {
+    icon: route-icon,
+    label: string,
+  }
+
+  /// The line between two stops, with a short value above it, like `38 ms`.
+  record route-hop {
+    tone: tone,
+    /// May be empty.
+    value: string,
+  }
+
+  /// A path from one place to the next, such as this computer, a VPN server
+  /// and the service behind it, that shows where it breaks.
+  record route {
+    /// 2 to 4 stops.
+    stops: list<route-stop>,
+    /// The lines between them: one fewer than the stops.
+    hops: list<route-hop>,
+    /// The state of the whole route. It colors `note` and, while the app
+    /// itself runs well, the dot next to the app's name.
+    tone: tone,
+    /// The state in words, such as `Connected 2h 05m`. On the app's Home
+    /// card it replaces the tile's status text.
+    note: string,
+    /// A quieter fact next to the note. May be empty.
+    detail: string,
+    /// The id of the tile's switch that turns the route on and off. The hub
+    /// shows it at the top of the app's card.
+    switch-id: option<string>,
+  }
+
+  /// A widget with a route above its rows. The app's Home card shows only
+  /// the route; its drawer shows the rows too.
+  record route-widget {
+    title: string,
+    route: route,
+    rows: list<widget-row>,
+  }
+
   enum panel-kind {
     /// Text near the bottom of the screen, like live dictation.
     caption,
@@ -1400,6 +1459,8 @@ interface ui {
   /// Sets or replaces this plugin's widget with graphs. At most 8 graphs
   /// and 16 rows.
   set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a route. At most 16 rows.
+  set-route-widget: func(widget: route-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that
@@ -1416,7 +1477,7 @@ In a script:
 |---|---|---|
 | `bricolo.ui.set_tile{title=, status=, switches=, buttons=, on_switch=, on_button=}` | `true` | Sets or replaces this script's tile in the hub. A switch is `{id, label, on}`, a button `{id, label}`. `on_switch(id, on)` runs when the user toggles a switch, `on_button(id)` when they press a button. A call without `on_switch` or `on_button` keeps the ones given before, so a timer can refresh `status` alone; `false` removes one. A switch or button with no handler logs a warning. |
 | `bricolo.ui.clear_tile()` | `true` | Removes the tile. |
-| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=, history=}}, sliders={{id=, label=, value=, muted=, note=}}, on_slider=}` | `true` | Sets or replaces this script's widget, drawn on its card on the hub's Home and in its drawer: up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set. With `history`, a list of up to 120 percentages, oldest first, a graph is drawn under the bar. `gauges` is optional. `sliders` is too: up to 16, drawn between the gauges and the rows, each with a unique `id` and a `value` from 0 to 100. With `muted` set to `true` or `false` it has a mute button, and `note` is a line under it. `on_slider(id, value, muted)` runs many times during a drag, and when the mute button is pressed (`muted` is `nil` without one). When it waits for something slow, such as `http`, calls overlap: send only the newest value, as `apps/sound-mixer/script/sound_mixer.lua` does. A call without `on_slider` keeps the one given before; `false` removes it. Only for what is worth a glance on Home; switches and buttons go in the tile. |
+| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=, history=}}, sliders={{id=, label=, value=, muted=, note=}}, on_slider=, route={stops={{icon=, label=}}, hops={{tone=, value=}}, tone=, note=, detail=, switch_id=}}` | `true` | Sets or replaces this script's widget, drawn on its card on the hub's Home and in its drawer: up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set. With `history`, a list of up to 120 percentages, oldest first, a graph is drawn under the bar. `gauges` is optional. `sliders` is too: up to 16, drawn between the gauges and the rows, each with a unique `id` and a `value` from 0 to 100. With `muted` set to `true` or `false` it has a mute button, and `note` is a line under it. `on_slider(id, value, muted)` runs many times during a drag, and when the mute button is pressed (`muted` is `nil` without one). When it waits for something slow, such as `http`, calls overlap: send only the newest value, as `apps/sound-mixer/script/sound_mixer.lua` does. A call without `on_slider` keeps the one given before; `false` removes it. `route`, optional too, draws a path of 2 to 4 `stops` (`icon` is `computer`, `server`, `shield`, `cloud` or `home`) with one hop fewer between them. A `tone` is `ok`, `warn`, `error` or `idle`; `note` says the state in words, and `switch_id` names the tile's switch to show at the top of the card. The Home card then shows only the route, and the drawer everything. Only for what is worth a glance on Home; switches and buttons go in the tile. |
 | `bricolo.ui.clear_widget()` | `true` | Removes the widget. |
 | `bricolo.ui.show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=, on_review=}` | panel id | Shows a floating panel. `kind` is `"caption"`, `"toast"`, `"choice_list"` or `"review"`. `on_choice(index, label)` gets a 1-based index, or `nil, nil` when the user dismisses the list. `on_review(accepted, text)` gets the edited text. A review with `choices` shows them as buttons under the text; a press calls `on_review(false, text)`, then the review's `on_choice(index, label)`. |
 | `bricolo.ui.caption(text [, timeout_ms])` / `bricolo.ui.toast(text [, timeout_ms])` | panel id | Shortcuts for `show_panel`. A toast hides after 4 seconds unless `timeout_ms` says otherwise. |

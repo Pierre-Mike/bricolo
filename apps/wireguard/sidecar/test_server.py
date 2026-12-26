@@ -25,6 +25,7 @@ class Fake:
         self.flaky = {}  # endpoint -> how many more "up"s fail to verify
         self.blind = False
         self.ep = {}  # endpoint -> (ms, loss)
+        self.rx = self.tx = 0  # the tunnel's byte counters
 
     def helper(self, *args):
         self.calls.append(args)
@@ -45,7 +46,10 @@ class Fake:
                 self.ks = args[1]
             return True, self.ks if args[1] == "status" else "killswitch " + args[1]
         if args[0] == "show":
-            return True, "down" if self.up_on is None else "peer dump"
+            if self.up_on is None:
+                return True, "down"
+            return True, (f"priv\tpub\t51820\toff\n"
+                          f"peer\t(none)\t{self.up_on}:51820\t0.0.0.0/0\t1\t{self.rx}\t{self.tx}\t25\n")
         return False, "?"
 
     def pinger(self, target):
@@ -88,6 +92,28 @@ class EngineTest(unittest.TestCase):
         self.e.tick()
         self.now[0] += self.e.settings["fail_secs"]
         self.e.tick()
+
+    def test_average_speed_from_counters(self):
+        self.e.connect()
+        self.assertIsNone(self.e.status()["avg_down_bps"])
+        self.fake.rx, self.fake.tx = 1_000, 500
+        self.e.tick()  # first reading: the baseline
+        self.assertIsNone(self.e.status()["avg_down_bps"])
+        self.now[0] += server.TRAFFIC_SECS
+        self.fake.rx, self.fake.tx = 1_000 + 1_250_000, 500 + 125_000
+        self.e.tick()
+        st = self.e.status()
+        self.assertEqual((st["avg_down_bps"], st["avg_up_bps"]), (1_000_000, 100_000))
+        # only "show" is called for it: no ping, no probe, nothing on the network
+        shows = [c for c in self.fake.calls if c[0] == "show"]
+        self.assertEqual(len(shows), 2)
+        # counters restart (new interface): keep the last average, new baseline
+        self.now[0] += server.TRAFFIC_SECS
+        self.fake.rx = self.fake.tx = 0
+        self.e.tick()
+        self.assertEqual(self.e.status()["avg_down_bps"], 1_000_000)
+        self.e.disconnect()
+        self.assertIsNone(self.e.status()["avg_down_bps"])
 
     def test_short_silence_is_tolerated(self):
         self.e.connect()
