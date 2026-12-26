@@ -702,7 +702,7 @@ async fn x11_window_tiler_tiles_the_focused_window() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ui_tiles_panels_and_events_reach_the_plugin() {
-    use bricolo_providers::ui::{PanelKind, UiAction};
+    use bricolo_providers::ui::{PanelKind, RouteIcon, Tone, UiAction};
     let node = Node::new();
     node.install_caps(&caps_manifest(&[ECHO], &["127.0.0.1:1".to_string()]));
     let rt = node.start(false).await;
@@ -731,6 +731,17 @@ async fn ui_tiles_panels_and_events_reach_the_plugin() {
     let widget = ui.snapshot().widgets["caps"].clone();
     assert_eq!(widget.title, "Caps");
     assert_eq!(widget.rows[0].value, "42");
+
+    fire("route:No answer");
+    assert_eq!(line(&rt, "caps", "route:").await, "route: Ok(())");
+    let route = ui.snapshot().widgets["caps"].route.clone().unwrap();
+    assert_eq!(
+        (route.stops[1].icon, route.stops[1].label.as_str()),
+        (RouteIcon::Shield, "VPN")
+    );
+    assert_eq!((route.hops[0].tone, route.tone), (Tone::Error, Tone::Error));
+    assert_eq!(route.note, "No answer");
+    assert_eq!(route.switch_id.as_deref(), Some("armed"));
 
     fire("review:draft text");
     let shown = line(&rt, "caps", "review:").await;

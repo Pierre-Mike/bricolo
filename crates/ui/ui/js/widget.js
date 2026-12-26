@@ -1,5 +1,10 @@
-// A widget's body, on Home and in an app's Now tab: its gauges, its sliders
-// (controls.js), then its rows.
+// A widget's body, on Home and in an app's Now tab: its route, its gauges,
+// its sliders (controls.js), then its rows.
+//
+// A route (ui.set-route-widget) is 2 to 4 stops, each an icon over a name,
+// with a line between each pair. The line's color and dashes show where the
+// path works and where it breaks. On Home the route stands alone: the rows
+// wait in the drawer.
 //
 // A gauge (ui.set-gauge-widget) is a bar across the card: the label and
 // value above it, the note under it. The bar is split into `marks` equal
@@ -15,6 +20,7 @@
 
 import { controlSlider } from "./controls.js";
 import { h } from "./dom.js";
+import { icon } from "./icons.js";
 
 const clamp = (n) => Math.min(100, Math.max(0, Number(n) || 0));
 
@@ -73,9 +79,38 @@ function gauge(g) {
 }
 
 // `where` tells apart two places that show the same widget at once.
+const TONES = { ok: "working", warn: "not ready", error: "broken", idle: "off" };
+const tone = (t) => (t in TONES ? t : "idle");
+
+function route(r) {
+  const stops = r.stops ?? [];
+  const hops = r.hops ?? [];
+  // Read out as "Mac to US-NY-837: working, 38 ms. US-NY-837 to …".
+  const label = hops
+    .map((hop, i) => `${stops[i]?.label} to ${stops[i + 1]?.label}: ${TONES[tone(hop.tone)]}${hop.value ? `, ${hop.value}` : ""}`)
+    .join(". ");
+  const line = stops.flatMap((s, i) => [
+    i ? h("span", { class: `route-hop ${tone(hops[i - 1]?.tone)}` }, h("b", {}, hops[i - 1]?.value ?? "")) : null,
+    h("span", { class: "route-stop" }, icon(s.icon, { size: 17 })),
+  ]);
+  return h(
+    "div",
+    { class: "route" },
+    h(
+      "div",
+      { role: "img", "aria-label": label },
+      h("div", { class: "route-line" }, line),
+      h("div", { class: "route-labels" }, stops.map((s) => h("span", { title: s.label }, s.label))),
+    ),
+    h("div", { class: "route-foot" }, h("span", { class: `route-note ${tone(r.tone)}` }, r.note), r.detail ? h("span", {}, r.detail) : null),
+  );
+}
+
 export function widgetBody(w, owner, where) {
+  if (w.route && where === "home") return [route(w.route)];
   const gauges = w.gauges ?? [];
   return [
+    w.route ? route(w.route) : null,
     gauges.length ? h("div", { class: "gauges" }, gauges.map(gauge)) : null,
     w.sliders?.length ? h("div", { class: "sliders" }, w.sliders.map((s) => controlSlider(owner, s, where))) : null,
     w.rows?.length ? h("dl", { class: "widget-rows" }, w.rows.flatMap((r) => [h("dt", {}, r.label), h("dd", {}, r.value)])) : null,

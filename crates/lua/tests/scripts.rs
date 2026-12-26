@@ -33,7 +33,7 @@ use bricolo_providers::speech::SpeechProvider;
 use bricolo_providers::system::{Power, SystemProvider};
 use bricolo_providers::timer::LocalTimers;
 use bricolo_providers::tts::{TtsProvider, TtsStatus};
-use bricolo_providers::ui::{LocalUi, PanelKind, UiAction};
+use bricolo_providers::ui::{LocalUi, PanelKind, Tone, UiAction};
 use bricolo_providers::window::{Rect, Screen, WindowInfo, WindowProvider};
 use bricolo_providers::{
     AppChange, AppEvent, CallError, Caller, ProviderEvent, Providers, SystemEvent,
@@ -962,7 +962,11 @@ assert(bricolo.ui.set_widget{title = "Clock", rows = { {label = "Paris", value =
 -- A refresh without on_slider keeps it.
 assert(bricolo.ui.set_widget{title = "Clock", rows = { {label = "Paris", value = "20:05"} },
   gauges = { {label = "Day", value = "40%", fill = 40.4, marks = 24, now = 55, note = "until midnight"} },
-  sliders = { {id = "music", label = "Music", value = 39.6, muted = false}, {id = "light"} }})
+  sliders = { {id = "music", label = "Music", value = 39.6, muted = false}, {id = "light"} },
+  route = { stops = { {icon = "computer", label = "Mac"}, {icon = "cloud", label = "Web"} },
+    hops = { {tone = "ok", value = "38 ms"} }, tone = "warn", note = "Slow", switch_id = "review" }})
+local bad, why = pcall(bricolo.ui.set_widget, {title = "x", rows = {}, route = {tone = "pink"}})
+bricolo.log.info("bad tone: " .. tostring(bad) .. " " .. tostring(why))
 local cap = assert(bricolo.ui.caption("hello there"))
 local list = assert(bricolo.ui.show_panel{
   kind = "choice_list", title = "Pick", choices = {"one", "two"},
@@ -1006,6 +1010,11 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
     let s = &widget.sliders;
     assert_eq!((s[0].value, s[0].muted), (40, Some(false)));
     assert_eq!((s[1].label.as_str(), s[1].muted), ("light", None));
+    let r = widget.route.as_ref().unwrap();
+    assert_eq!((r.stops.len(), r.hops[0].value.as_str()), (2, "38 ms"));
+    assert_eq!((r.hops[0].tone, r.tone), (Tone::Ok, Tone::Warn));
+    assert_eq!((r.note.as_str(), r.detail.as_str()), ("Slow", ""));
+    assert_eq!(r.switch_id.as_deref(), Some("review"));
     assert_eq!(snap.panels.len(), 3);
     assert_eq!(snap.panels[0].panel.kind, PanelKind::Caption);
     assert_eq!(snap.panels[0].panel.text, "hello there");

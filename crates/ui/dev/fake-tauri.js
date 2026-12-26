@@ -15,6 +15,7 @@
 //   ?view=<name>      open the hub on home, apps, sidecars, library, mesh or logs
 //   ?recording=1      dictation holds the microphone (the Recording badge)
 //   ?kind=<kind>      panel.html: caption, toast, choice (or choice-list), review
+//   ?wg=<state>        the tunnel: up, degraded, connecting, down, failed, offline
 //   ?quiet=1          no live log lines or ticking widgets (steady screenshots)
 
 (function () {
@@ -87,6 +88,7 @@
     cities: new Set(F.citiesOn),
     dictation: { review: true, pause_media: true, recording: params.get("recording") === "1" },
     mac: { battery: 87, charging: true },
+    wireguard: { state: params.get("wg") in F.wireguard ? params.get("wg") : "up", kill_switch: true },
     mixer: copy(F.mixer),
   };
   const panels = [];
@@ -176,6 +178,23 @@
       const w = copy(F.widgets["mac-status"]);
       w.rows[0].value = `${apps.mac.battery}%, ${apps.mac.charging ? "on power" : "on battery"}`;
       widgets["mac-status"] = w;
+    }
+    if (running("wireguard")) {
+      const w = copy(F.wireguard[apps.wireguard.state]);
+      tiles.wireguard = {
+        title: "WireGuard",
+        status_text: w.status,
+        switches: [
+          { id: "tunnel", label: "Tunnel", on: w.on },
+          { id: "kill_switch", label: "Kill switch", on: apps.wireguard.kill_switch },
+        ],
+        buttons: [
+          { id: "server", label: "Server…" },
+          { id: "best", label: "Best now" },
+          { id: "import", label: "Import…" },
+        ],
+      };
+      widgets.wireguard = w.widget;
     }
     if (running("claude-usage")) widgets["claude-usage"] = copy(F.widgets["claude-usage"]);
     if (running("brown-noise")) {
@@ -405,6 +424,13 @@
     if (who === "voice-agent") {
       apps.voice.live = on;
       log(who, "info", on ? "call started" : "call ended");
+    } else if (who === "wireguard") {
+      const wg = apps.wireguard;
+      if (id === "kill_switch") wg.kill_switch = on;
+      else {
+        wg.state = on ? "connecting" : "down";
+        if (on) setTimeout(() => wg.state === "connecting" && ((wg.state = "up"), changed.ui()), 2000);
+      }
     } else if (who === "world-clock") {
       if (on) apps.cities.add(id);
       else apps.cities.delete(id);

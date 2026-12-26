@@ -65,6 +65,81 @@ interface ui {
     rows: list<widget-row>,
   }
 
+  /// A gauge with a graph of its recent values under the bar, like a CPU
+  /// meter that scrolls as new samples come in.
+  record graph {
+    gauge: gauge,
+    /// Up to 120 values, 0 to 100, oldest first. Send the last sample as
+    /// the gauge's fill too.
+    history: list<u8>,
+  }
+
+  /// A widget with graphs above its rows.
+  record graph-widget {
+    title: string,
+    graphs: list<graph>,
+    rows: list<widget-row>,
+  }
+
+  /// How a hop, or a whole route, is doing. The hub picks the colors.
+  enum tone {
+    ok,
+    /// Working on it, or working badly.
+    warn,
+    error,
+    /// Off, or not known.
+    idle,
+  }
+
+  enum route-icon {
+    computer,
+    server,
+    shield,
+    cloud,
+    home,
+  }
+
+  /// A place on a route, drawn as an icon with its name under it.
+  record route-stop {
+    icon: route-icon,
+    label: string,
+  }
+
+  /// The line between two stops, with a short value above it, like `38 ms`.
+  record route-hop {
+    tone: tone,
+    /// May be empty.
+    value: string,
+  }
+
+  /// A path from one place to the next, such as this computer, a VPN server
+  /// and the service behind it, that shows where it breaks.
+  record route {
+    /// 2 to 4 stops.
+    stops: list<route-stop>,
+    /// The lines between them: one fewer than the stops.
+    hops: list<route-hop>,
+    /// The state of the whole route. It colors `note` and, while the app
+    /// itself runs well, the dot next to the app's name.
+    tone: tone,
+    /// The state in words, such as `Connected 2h 05m`. On the app's Home
+    /// card it replaces the tile's status text.
+    note: string,
+    /// A quieter fact next to the note. May be empty.
+    detail: string,
+    /// The id of the tile's switch that turns the route on and off. The hub
+    /// shows it at the top of the app's card.
+    switch-id: option<string>,
+  }
+
+  /// A widget with a route above its rows. The app's Home card shows only
+  /// the route; its drawer shows the rows too.
+  record route-widget {
+    title: string,
+    route: route,
+    rows: list<widget-row>,
+  }
+
   enum panel-kind {
     /// Text near the bottom of the screen, like live dictation.
     caption,
@@ -77,6 +152,7 @@ interface ui {
     /// on it. Pressing one closes the panel and delivers `ui(review(..))`
     /// with `accepted` false and the text as it was left, then
     /// `ui(choice(..))` with this panel's id and the button's index.
+    /// ctrl+enter presses the last button.
     review,
   }
 
@@ -100,6 +176,11 @@ interface ui {
   /// Sets or replaces this plugin's widget with gauges. At most 8 gauges
   /// and 16 rows.
   set-gauge-widget: func(widget: gauge-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with graphs. At most 8 graphs
+  /// and 16 rows.
+  set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a route. At most 16 rows.
+  set-route-widget: func(widget: route-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that

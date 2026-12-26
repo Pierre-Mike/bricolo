@@ -34,7 +34,8 @@ use bricolo_providers::mouse::{self as pm, MouseButton, Point};
 use bricolo_providers::shell::Output;
 use bricolo_providers::tts::TtsStatus;
 use bricolo_providers::ui::{
-    Button, Gauge, Panel, PanelKind, Switch, Tile, UiEvent as ProviderUiEvent, Widget, WidgetRow,
+    Button, Gauge, Panel, PanelKind, Route, RouteHop, RouteIcon, RouteStop, Switch, Tile, Tone,
+    UiEvent as ProviderUiEvent, Widget, WidgetRow,
 };
 use bricolo_providers::window::{Rect, Screen, WindowInfo};
 
@@ -636,6 +637,7 @@ impl From<ui::Widget> for Widget {
             title: w.title,
             gauges: Vec::new(),
             sliders: Vec::new(),
+            route: None,
             rows: widget_rows(w.rows),
         }
     }
@@ -647,6 +649,7 @@ impl From<ui::GaugeWidget> for Widget {
             title: w.title,
             gauges: w.gauges.into_iter().map(|g| gauge(g, Vec::new())).collect(),
             sliders: Vec::new(),
+            route: None,
             rows: widget_rows(w.rows),
         }
     }
@@ -662,7 +665,63 @@ impl From<ui::GraphWidget> for Widget {
                 .map(|g| gauge(g.gauge, g.history))
                 .collect(),
             sliders: Vec::new(),
+            route: None,
             rows: widget_rows(w.rows),
+        }
+    }
+}
+
+impl From<ui::RouteWidget> for Widget {
+    fn from(w: ui::RouteWidget) -> Self {
+        Self {
+            title: w.title,
+            route: Some(w.route.into()),
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ui::Route> for Route {
+    fn from(r: ui::Route) -> Self {
+        Self {
+            stops: r
+                .stops
+                .into_iter()
+                .map(|s| RouteStop {
+                    icon: match s.icon {
+                        ui::RouteIcon::Computer => RouteIcon::Computer,
+                        ui::RouteIcon::Server => RouteIcon::Server,
+                        ui::RouteIcon::Shield => RouteIcon::Shield,
+                        ui::RouteIcon::Cloud => RouteIcon::Cloud,
+                        ui::RouteIcon::Home => RouteIcon::Home,
+                    },
+                    label: s.label,
+                })
+                .collect(),
+            hops: r
+                .hops
+                .into_iter()
+                .map(|h| RouteHop {
+                    tone: h.tone.into(),
+                    value: h.value,
+                })
+                .collect(),
+            tone: r.tone.into(),
+            note: r.note,
+            detail: r.detail,
+            switch_id: r.switch_id,
+        }
+    }
+}
+
+impl From<ui::Tone> for Tone {
+    fn from(t: ui::Tone) -> Self {
+        match t {
+            ui::Tone::Ok => Self::Ok,
+            ui::Tone::Warn => Self::Warn,
+            ui::Tone::Error => Self::Error,
+            ui::Tone::Idle => Self::Idle,
         }
     }
 }
@@ -714,6 +773,10 @@ impl ui::Host for HostState {
     }
 
     fn set_graph_widget(&mut self, widget: ui::GraphWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_route_widget(&mut self, widget: ui::RouteWidget) -> Result<(), CallError> {
         Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
     }
 

@@ -10,7 +10,7 @@
 //! - `http:<url>` sends a GET;
 //! - `tile:<title>` sets a tile with the switch `armed` and the button
 //!   `ping`, `clear-tile`; `widget:<value>` sets a widget with one row,
-//!   `clear-widget`;
+//!   `route:<note>` one with a route, `clear-widget`;
 //! - `close:<id>` and `minimize:<id>` close or minimize a window;
 //!   `quit:<app>` and `hide-app:<app>` quit or hide an app;
 //! - `caption:<text>`, `toast:<text>`, `review:<text>`, `choices:<a,b>`
@@ -245,6 +245,30 @@ impl Guest for Caps {
                         }],
                     };
                     format!("widget: {:?}", ui::set_widget(&widget))
+                } else if let Some(note) = other.strip_prefix("route:") {
+                    let stop = |icon, label: &str| ui::RouteStop {
+                        icon,
+                        label: label.into(),
+                    };
+                    let widget = ui::RouteWidget {
+                        title: "Caps".into(),
+                        route: ui::Route {
+                            stops: vec![
+                                stop(ui::RouteIcon::Computer, "Mac"),
+                                stop(ui::RouteIcon::Shield, "VPN"),
+                            ],
+                            hops: vec![ui::RouteHop {
+                                tone: ui::Tone::Error,
+                                value: String::new(),
+                            }],
+                            tone: ui::Tone::Error,
+                            note: note.into(),
+                            detail: String::new(),
+                            switch_id: Some("armed".into()),
+                        },
+                        rows: vec![],
+                    };
+                    format!("route: {:?}", ui::set_route_widget(&widget))
                 } else if let Some(command) = ui_panel(other) {
                     command
                 } else if let Some(id) = other.strip_prefix("hide:") {

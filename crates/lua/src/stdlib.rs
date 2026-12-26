@@ -25,7 +25,8 @@ use bricolo_providers::shell::Output;
 use bricolo_providers::system::Power;
 use bricolo_providers::tts::TtsStatus;
 use bricolo_providers::ui::{
-    Button, Gauge, Panel, PanelKind, Slider, Switch, Tile, Widget, WidgetRow,
+    Button, Gauge, Panel, PanelKind, Route, RouteHop, RouteIcon, RouteStop, Slider, Switch, Tile,
+    Tone, Widget, WidgetRow,
 };
 use bricolo_providers::window::{Rect, Screen, WindowInfo};
 use bricolo_providers::{AppChange, AppEvent, FileChange, FileEvent, SystemEvent};
@@ -1028,11 +1029,60 @@ impl FromLua for TileArg {
 
 /// `set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=,
 /// fill=, marks=, now=, note=}}, sliders={{id=, label=, value=, muted=,
-/// note=}}, on_slider=fn(id, value, muted)}`; `gauges` and `sliders` are
-/// optional.
+/// note=}}, on_slider=fn(id, value, muted), route={stops={{icon=, label=}},
+/// hops={{tone=, value=}}, tone=, note=, detail=, switch_id=}}`; `gauges`,
+/// `sliders` and `route` are optional.
 struct WidgetArg {
     widget: Widget,
     on_slider: Handler,
+}
+
+fn route_tone(t: &Table) -> mlua::Result<Tone> {
+    match t.get::<Option<String>>("tone")?.as_deref() {
+        Some("ok") => Ok(Tone::Ok),
+        Some("warn") => Ok(Tone::Warn),
+        Some("error") => Ok(Tone::Error),
+        None | Some("idle") => Ok(Tone::Idle),
+        Some(other) => Err(mlua::Error::runtime(format!(
+            "bricolo.ui.set_widget: a route's tone is ok, warn, error or idle, not {other}"
+        ))),
+    }
+}
+
+fn route(t: &Table) -> mlua::Result<Route> {
+    let mut stops = Vec::new();
+    for s in t.get::<Option<Vec<Table>>>("stops")?.unwrap_or_default() {
+        stops.push(RouteStop {
+            icon: match s.get::<String>("icon")?.as_str() {
+                "computer" => RouteIcon::Computer,
+                "server" => RouteIcon::Server,
+                "shield" => RouteIcon::Shield,
+                "cloud" => RouteIcon::Cloud,
+                "home" => RouteIcon::Home,
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "bricolo.ui.set_widget: a stop's icon is computer, server, shield, cloud or home, not {other}"
+                    )));
+                }
+            },
+            label: s.get::<Option<String>>("label")?.unwrap_or_default(),
+        });
+    }
+    let mut hops = Vec::new();
+    for h in t.get::<Option<Vec<Table>>>("hops")?.unwrap_or_default() {
+        hops.push(RouteHop {
+            tone: route_tone(&h)?,
+            value: h.get::<Option<String>>("value")?.unwrap_or_default(),
+        });
+    }
+    Ok(Route {
+        stops,
+        hops,
+        tone: route_tone(t)?,
+        note: t.get::<Option<String>>("note")?.unwrap_or_default(),
+        detail: t.get::<Option<String>>("detail")?.unwrap_or_default(),
+        switch_id: t.get("switch_id")?,
+    })
 }
 
 impl FromLua for WidgetArg {
@@ -1086,6 +1136,10 @@ impl FromLua for WidgetArg {
                 title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                 gauges,
                 sliders,
+                route: t
+                    .get::<Option<Table>>("route")?
+                    .map(|r| route(&r))
+                    .transpose()?,
                 rows,
             },
             on_slider: Handler::get(&t, "set_widget", "on_slider")?,

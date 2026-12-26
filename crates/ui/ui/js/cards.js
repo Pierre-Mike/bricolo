@@ -39,12 +39,14 @@ function statusLine(a) {
     return h("p", { class: `card-status ${health(a) === "warn" ? "warn-text" : "error-text"}`, title: a.item.error }, a.item.error.split(":")[0]);
   }
   if (a.item.state === "disabled") return h("p", { class: "card-status meta" }, "Off");
+  // A route says it better, in its note.
+  if (a.widget?.route) return null;
   if (a.tile?.status_text) return h("p", { class: "card-status" }, a.tile.status_text);
   return null;
 }
 
 function homeCard(a) {
-  const main = mainSwitch(a.tile);
+  const main = mainSwitch(a);
   const pinned = (a.tile?.switches ?? []).filter((sw) => sw !== main && prefs.pins.has(pinKey(a.owner, sw.id)));
   const name = displayName(a);
   return h(

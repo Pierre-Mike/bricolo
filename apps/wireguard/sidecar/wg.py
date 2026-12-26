@@ -247,6 +247,34 @@ def learn_prefix(ip, tag_nets=()):
     return ipaddress.ip_network(f"{ip}/{24 if ip.version == 4 else 64}", strict=False)
 
 
+# ---- traffic ----
+
+def parse_transfer(dump):
+    """`wg show <if> dump` -> (rx_bytes, tx_bytes) summed over the peers, or None.
+
+    The kernel counts these anyway, so reading them sends nothing on the network.
+    Peer lines have 8 tab-separated fields; transfer-rx and transfer-tx are 6th and 7th.
+    """
+    rx = tx = 0
+    found = False
+    for line in dump.splitlines():
+        f = line.split("\t")
+        if len(f) == 8 and f[5].isdigit() and f[6].isdigit():
+            rx, tx, found = rx + int(f[5]), tx + int(f[6]), True
+    return (rx, tx) if found else None
+
+
+def average_bps(base, now):
+    """base, now: (unix_secs, rx_bytes, tx_bytes) -> (down_bps, up_bps), or None.
+
+    None when no time has passed or the counters went back (a new interface)."""
+    secs = now[0] - base[0]
+    rx, tx = now[1] - base[1], now[2] - base[2]
+    if secs <= 0 or rx < 0 or tx < 0:
+        return None
+    return rx * 8 / secs, tx * 8 / secs
+
+
 # ---- ping output and ranking ----
 
 def parse_ping(output):

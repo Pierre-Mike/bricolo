@@ -105,8 +105,13 @@ export function apps() {
 
 export const findApp = (key) => apps().find((a) => a.key === key);
 
-// The switch that stands for the whole app: the only one its controls have.
-export const mainSwitch = (tile) => (tile?.switches.length === 1 ? tile.switches[0] : null);
+// The switch that stands for the whole app: the one its widget's route
+// names, else the only one its controls have.
+export function mainSwitch(a) {
+  const switches = a.tile?.switches ?? [];
+  const id = a.widget?.route?.switch_id;
+  return switches.find((sw) => sw.id === id) ?? (switches.length === 1 ? switches[0] : null);
+}
 
 // "ok", "warn", "err" or "off", for the dot next to an app's name.
 export function health(a) {
@@ -114,6 +119,14 @@ export function health(a) {
   if (state === "disabled" || state === "stopped") return "off";
   if (state !== "running") return "err";
   return a.item.error ? "warn" : "ok";
+}
+
+// The class of that dot. While the app itself runs well, its widget's route
+// colors it: green next to a tunnel that is down says the wrong thing.
+const ROUTE_DOT = { ok: "ok", warn: "warn", error: "err", idle: "off" };
+export function dotTone(a) {
+  const route = a.widget?.route;
+  return health(a) === "ok" && route ? ROUTE_DOT[route.tone] ?? "off" : health(a);
 }
 
 export const cardsLayout = () => prefs.layout === "cards";

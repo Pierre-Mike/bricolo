@@ -60,6 +60,21 @@
       ui: {},
     },
     {
+      name: "wireguard",
+      version: "0.1.0",
+      state: "running",
+      error: null,
+      restarts: 0,
+      timers: 1,
+      imports: ["log", "timer", "http", "ui"],
+      settings: [
+        ["url", "http://127.0.0.1:8810"],
+        ["poll_ms", 500],
+        ["timeout_ms", 5000],
+      ],
+      ui: {},
+    },
+    {
       name: "mac-status",
       version: "0.1.0",
       state: "running",
@@ -336,6 +351,31 @@
     },
   };
 
+  // From apps/wireguard/plugin/src/domain.rs: the tile's status text, its
+  // Tunnel switch and the widget in each state the tunnel can be in.
+  const wgStops = [
+    { icon: "computer", label: "Mac" },
+    { icon: "shield", label: "US-NY-837" },
+    { icon: "cloud", label: "Microsoft" },
+  ];
+  const wgState = (status, on, tones, values, tone, note, detail, rows) => ({
+    status,
+    on,
+    widget: {
+      title: "WireGuard",
+      route: { stops: wgStops, hops: tones.map((t, i) => ({ tone: t, value: values[i] })), tone, note, detail, switch_id: "tunnel" },
+      rows: ["Average", "Kill switch", "Pinned"].map((label, i) => ({ label, value: rows[i] })),
+    },
+  });
+  const wireguard = {
+    up: wgState("Up · US-NY-837 · microsoft · 2h 05m", true, ["ok", "ok"], ["38 ms", "211 ms"], "ok", "Connected 2h 05m", "avg ↓ 4.2 ↑ 0.3 Mbit/s", ["↓ 4.2 Mbit/s ↑ 312 kbit/s", "blocking", "3"]),
+    degraded: wgState("Up · US-NY-837 · microsoft · 2h 05m", true, ["ok", "error"], ["38 ms", ""], "warn", "Microsoft not answering", "avg ↓ 4.2 ↑ 0.3 Mbit/s", ["↓ 4.2 Mbit/s ↑ 312 kbit/s", "blocking", "3"]),
+    connecting: wgState("Connecting…", true, ["warn", "idle"], ["", ""], "warn", "Connecting…", "Traffic held", ["—", "blocking", "3"]),
+    down: wgState("Down", false, ["idle", "idle"], ["", ""], "idle", "Off", "Traffic goes direct", ["—", "on (idle)", "0"]),
+    failed: wgState("FAILED: US-NY-837: no answer from 10.2.0.1 through the tunnel", false, ["error", "idle"], ["", ""], "error", "No answer from 10.2.0.1 through the tunnel", "Traffic blocked", ["—", "blocking", "3"]),
+    offline: wgState("sidecar offline", false, ["idle", "idle"], ["", ""], "error", "Sidecar offline", "", ["—", "—", "—"]),
+  };
+
   // Panels on screen. The hub does not draw them (bricolo-ui shows each in its
   // own window); panel.html picks one by kind.
   const panels = {
@@ -483,6 +523,7 @@
     rules,
     tiles,
     widgets,
+    wireguard,
     cities,
     citiesOn,
     noiseColors,

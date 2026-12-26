@@ -6,7 +6,7 @@
 import { chordLabel, hotkeyChip, hotkeyErrors, shortcutName } from "./chord.js";
 import { badge, commands, emptyState, h, toggle } from "./dom.js";
 import { icon } from "./icons.js";
-import { actions, apps, cardsLayout, displayName, findApp, health, mainSwitch, model, onHome, pinKey, prefs, savePrefs, setOnHome, view } from "./store.js";
+import { actions, apps, cardsLayout, displayName, dotTone, findApp, health, mainSwitch, model, onHome, pinKey, prefs, savePrefs, setOnHome, view } from "./store.js";
 import { busyButton, controlButton, controlSwitch } from "./controls.js";
 import { widgetBody } from "./widget.js";
 
@@ -26,7 +26,8 @@ export function stateText(a) {
 }
 
 export function dot(a) {
-  return h("span", { class: `dot ${health(a)}`, role: "img", "aria-label": stateText(a) });
+  const note = health(a) === "ok" ? a.widget?.route?.note : null;
+  return h("span", { class: `dot ${dotTone(a)}`, role: "img", "aria-label": note || stateText(a) });
 }
 
 // Turn on or off, and Reload, for the drawer's head and Health.
@@ -54,7 +55,7 @@ function glance(a) {
 }
 
 function appCard(a) {
-  const main = mainSwitch(a.tile);
+  const main = mainSwitch(a);
   const hotkeys = Object.values(a.item.hotkeys ?? {});
   const controls = (a.tile?.switches.length ?? 0) + (a.tile?.buttons.length ?? 0);
   const unsaved = Object.keys(view.drafts[a.item.name] ?? {}).length;
@@ -268,7 +269,7 @@ export function renderDrawer() {
     delete root.dataset.tab;
     return;
   }
-  const main = mainSwitch(a.tile);
+  const main = mainSwitch(a);
   const settings = view.settings[a.item.name];
   const drafts = Object.keys(view.drafts[a.item.name] ?? {}).length;
   const counts = {
@@ -434,7 +435,7 @@ function tabOverview(a) {
   if (failedApp(a)) return [nothing(FAILED_TEXT)];
   if (a.item.state === "disabled") return [nothing(OFF_TEXT, "power")];
   const tile = a.tile;
-  const main = mainSwitch(tile);
+  const main = mainSwitch(a);
   const home = onHome(a);
   return [
     h(
