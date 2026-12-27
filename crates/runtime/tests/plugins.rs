@@ -743,6 +743,29 @@ async fn ui_tiles_panels_and_events_reach_the_plugin() {
     assert_eq!(route.note, "No answer");
     assert_eq!(route.switch_id.as_deref(), Some("armed"));
 
+    // A slider's moves arrive as choices under its id.
+    fire("faces");
+    assert_eq!(line(&rt, "caps", "faces:").await, "faces: Ok(())");
+    let widget = ui.snapshot().widgets["caps"].clone();
+    assert_eq!(widget.play_id.as_deref(), Some("armed"));
+    assert_eq!(
+        (widget.sliders[0].value, widget.sliders[0].muted),
+        (40, None)
+    );
+    assert!(widget.route.is_none() && widget.keys.is_none());
+    ui.act(UiAction::Slider {
+        owner: "caps".into(),
+        id: "volume".into(),
+        value: Some(55),
+        muted: None,
+    })
+    .unwrap();
+    let moved = line(&rt, "caps", "ui: UiEvent::Choice").await;
+    assert!(
+        moved.contains("\"volume\"") && moved.contains("Some(55)"),
+        "{moved}"
+    );
+
     fire("review:draft text");
     let shown = line(&rt, "caps", "review:").await;
     let id = shown

@@ -6,7 +6,7 @@
 import { chordLabel, hotkeyChip, hotkeyErrors, shortcutName } from "./chord.js";
 import { badge, commands, emptyState, h, toggle } from "./dom.js";
 import { icon } from "./icons.js";
-import { actions, apps, cardsLayout, displayName, dotTone, findApp, health, mainSwitch, model, onHome, pinKey, prefs, savePrefs, setOnHome, view } from "./store.js";
+import { actions, apps, cardsLayout, displayName, dotTone, findApp, firstValue, health, mainSwitch, model, onHome, onItsCard, pinKey, prefs, savePrefs, setOnHome, view } from "./store.js";
 import { busyButton, controlButton, controlSwitch } from "./controls.js";
 import { widgetBody } from "./widget.js";
 
@@ -48,7 +48,7 @@ function glance(a) {
     return h("p", { class: `glance ${tone}`, title: a.item.error }, a.item.error.split(":")[0]);
   }
   if (a.tile?.status_text) return h("p", { class: "glance" }, a.tile.status_text);
-  const row = a.widget?.gauges?.[0] ?? a.widget?.rows?.[0];
+  const row = firstValue(a.widget);
   if (row) return h("p", { class: "glance" }, h("span", { class: "meta" }, `${row.label} `), h("b", {}, row.value));
   if (a.item.state !== "running") return h("p", { class: "glance meta" }, stateText(a));
   return null;
@@ -392,7 +392,7 @@ function widgetCard(a) {
     "div",
     { class: "tile widget" },
     h("div", { class: "tile-head" }, h("h3", {}, w.title || a.label)),
-    widgetBody(w, a.owner, "drawer"),
+    widgetBody(a, "drawer"),
   );
 }
 
@@ -435,7 +435,6 @@ function tabOverview(a) {
   if (failedApp(a)) return [nothing(FAILED_TEXT)];
   if (a.item.state === "disabled") return [nothing(OFF_TEXT, "power")];
   const tile = a.tile;
-  const main = mainSwitch(a);
   const home = onHome(a);
   return [
     h(
@@ -461,7 +460,7 @@ function tabOverview(a) {
           "div",
           { class: "tile" },
           tile?.status_text ? h("div", { class: "status-big" }, tile.status_text) : null,
-          a.widget ? widgetBody(a.widget, a.owner, "drawer") : null,
+          a.widget ? widgetBody(a, "drawer") : null,
         )
       : null,
     tile?.switches.length
@@ -471,15 +470,15 @@ function tabOverview(a) {
           h("div", { class: "meta" }, "Switches"),
           tile.switches.map((sw) => {
             const key = pinKey(a.owner, sw.id);
-            const isMain = sw === main;
-            const pinned = isMain || prefs.pins.has(key);
+            const always = onItsCard(a, sw);
+            const pinned = always || prefs.pins.has(key);
             const name = sw.label || sw.id;
             return h(
               "div",
               { class: "ctl-row" },
               h("span", { class: "grow ctl-label", title: name }, name),
-              isMain
-                ? h("span", { class: "meta", title: "An app's only switch is always on its card" }, "On its card")
+              always
+                ? h("span", { class: "meta", title: "This switch is always on its card" }, "On its card")
                 : h(
                     "button",
                     {

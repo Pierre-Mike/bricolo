@@ -1420,6 +1420,145 @@ interface ui {
     rows: list<widget-row>,
   }
 
+  /// A number at the top of a summary, like `CPU` and `23%`. `tone` colors
+  /// the value: `ok` and `idle` leave it plain.
+  record stat {
+    label: string,
+    value: string,
+    tone: tone,
+  }
+
+  /// One entry of a summary's list: `label`, then `value` and a quieter
+  /// `note`, over a thin bar filled to `fill` percent.
+  record summary-bar {
+    label: string,
+    value: string,
+    /// May be empty.
+    note: string,
+    /// 0 to 100.
+    fill: u8,
+  }
+
+  /// A few numbers, then the list behind them, such as the busiest apps.
+  record summary {
+    /// 1 to 4.
+    stats: list<stat>,
+    /// Above the bars, such as `Busiest apps, average CPU`. May be empty.
+    heading: string,
+    /// At most 8.
+    bars: list<summary-bar>,
+    /// The id of a button of the tile to show under the bars.
+    button-id: option<string>,
+  }
+
+  /// A widget with a short form for the app's Home card, which shows only
+  /// the summary, in place of the tile's status text. Its drawer shows the
+  /// graphs and rows instead.
+  record summary-widget {
+    title: string,
+    summary: summary,
+    graphs: list<graph>,
+    rows: list<widget-row>,
+  }
+
+  /// One step of a split: `share` is its percentage of the bar.
+  record split-part {
+    label: string,
+    value: string,
+    share: u8,
+  }
+
+  /// A total and the parts it is made of, drawn as one bar cut into blocks.
+  record split {
+    /// The total, such as `1.42 s`, and what it measures.
+    value: string,
+    note: string,
+    /// 2 to 6, in order. The shares add up to about 100.
+    parts: list<split-part>,
+  }
+
+  /// A widget with a split above its rows. The app's Home card shows only
+  /// the split; its drawer shows the rows too.
+  record split-widget {
+    title: string,
+    split: split,
+    rows: list<widget-row>,
+  }
+
+  /// One line of a day: a block of it, such as a city's work hours. Both
+  /// ends are minutes after midnight on this device, 0 to 1440. A block
+  /// whose `end` comes before its `start` runs past midnight, and is drawn
+  /// at both ends of the line. With both the same there is no block.
+  record day-track {
+    label: string,
+    value: string,
+    start: u16,
+    end: u16,
+  }
+
+  /// This device's day, midnight to midnight, one line per track.
+  record day {
+    /// Where the line for now goes, in minutes after midnight.
+    now: u16,
+    /// 1 to 16.
+    tracks: list<day-track>,
+    /// What the blocks stand for, shown in the drawer. May be empty.
+    note: string,
+  }
+
+  /// A widget with a day above its rows. The app's Home card shows only the
+  /// day; its drawer shows the rows too.
+  record day-widget {
+    title: string,
+    day: day,
+    rows: list<widget-row>,
+  }
+
+  /// One of this plugin's shortcuts and what it does. The hub draws the
+  /// chord bound now, also after the user changed it.
+  record key-hint {
+    label: string,
+    /// The id given to `hotkey.bind`.
+    hotkey-id: string,
+  }
+
+  /// A widget that shows how to start the app. The app's Home card shows
+  /// the keys and the switch in place of the tile's status text; its drawer
+  /// shows the rows too.
+  record keys-widget {
+    title: string,
+    /// 1 to 4.
+    keys: list<key-hint>,
+    /// The id of a switch of the tile to show under the keys.
+    switch-id: option<string>,
+    rows: list<widget-row>,
+  }
+
+  /// A value from 0 to 100 the user drags, such as a volume. Moving it
+  /// delivers `ui(choice(..))`, many times during a drag, with the slider's
+  /// id as `panel` and the new value as `index`. (A `ui-event` case of its
+  /// own would stop plugins built before it.)
+  record slider {
+    /// Unique in the widget. Panel ids are `p` and a number: pick another.
+    id: string,
+    label: string,
+    value: u8,
+    /// A line under it, for what is wrong with it. May be empty.
+    note: string,
+  }
+
+  /// A widget with sliders above its rows.
+  record slider-widget {
+    title: string,
+    /// 1 to 16.
+    sliders: list<slider>,
+    /// The id of the tile's switch that starts and stops playing. The hub
+    /// draws it as a round play button next to the sliders, in place of the
+    /// switch and the status text on the app's Home card.
+    play-id: option<string>,
+    rows: list<widget-row>,
+  }
+
   enum panel-kind {
     /// Text near the bottom of the screen, like live dictation.
     caption,
@@ -1461,6 +1600,17 @@ interface ui {
   set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
   /// Sets or replaces this plugin's widget with a route. At most 16 rows.
   set-route-widget: func(widget: route-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a summary. At most 8 graphs
+  /// and 16 rows.
+  set-summary-widget: func(widget: summary-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a split.
+  set-split-widget: func(widget: split-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a day.
+  set-day-widget: func(widget: day-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with its shortcuts.
+  set-keys-widget: func(widget: keys-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with sliders.
+  set-slider-widget: func(widget: slider-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that
@@ -1477,7 +1627,7 @@ In a script:
 |---|---|---|
 | `bricolo.ui.set_tile{title=, status=, switches=, buttons=, on_switch=, on_button=}` | `true` | Sets or replaces this script's tile in the hub. A switch is `{id, label, on}`, a button `{id, label}`. `on_switch(id, on)` runs when the user toggles a switch, `on_button(id)` when they press a button. A call without `on_switch` or `on_button` keeps the ones given before, so a timer can refresh `status` alone; `false` removes one. A switch or button with no handler logs a warning. |
 | `bricolo.ui.clear_tile()` | `true` | Removes the tile. |
-| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=, history=}}, sliders={{id=, label=, value=, muted=, note=}}, on_slider=, route={stops={{icon=, label=}}, hops={{tone=, value=}}, tone=, note=, detail=, switch_id=}}` | `true` | Sets or replaces this script's widget, drawn on its card on the hub's Home and in its drawer: up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set. With `history`, a list of up to 120 percentages, oldest first, a graph is drawn under the bar. `gauges` is optional. `sliders` is too: up to 16, drawn between the gauges and the rows, each with a unique `id` and a `value` from 0 to 100. With `muted` set to `true` or `false` it has a mute button, and `note` is a line under it. `on_slider(id, value, muted)` runs many times during a drag, and when the mute button is pressed (`muted` is `nil` without one). When it waits for something slow, such as `http`, calls overlap: send only the newest value, as `apps/sound-mixer/script/sound_mixer.lua` does. A call without `on_slider` keeps the one given before; `false` removes it. `route`, optional too, draws a path of 2 to 4 `stops` (`icon` is `computer`, `server`, `shield`, `cloud` or `home`) with one hop fewer between them. A `tone` is `ok`, `warn`, `error` or `idle`; `note` says the state in words, and `switch_id` names the tile's switch to show at the top of the card. The Home card then shows only the route, and the drawer everything. Only for what is worth a glance on Home; switches and buttons go in the tile. |
+| `bricolo.ui.set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=, fill=, marks=, now=, note=, history=}}, sliders={{id=, label=, value=, muted=, note=}}, on_slider=, route={stops={{icon=, label=}}, hops={{tone=, value=}}, tone=, note=, detail=, switch_id=}, summary={stats={{label=, value=, tone=}}, heading=, bars={{label=, value=, note=, fill=}}, button_id=}, split={value=, note=, parts={{label=, value=, share=}}}, day={now=, tracks={{label=, value=, start=, stop=}}, note=}, keys={hints={{label=, hotkey_id=}}, switch_id=}, play_id=}` | `true` | Sets or replaces this script's widget, drawn on its card on the hub's Home and in its drawer: up to 16 rows, each a label and a value, and up to 8 gauges drawn above them. A gauge is a bar of `marks` segments (1 to 32) filled to `fill` percent, with a line at `now` percent if set. With `history`, a list of up to 120 percentages, oldest first, a graph is drawn under the bar. `gauges` is optional. `sliders` is too: up to 16, drawn between the gauges and the rows, each with a unique `id` and a `value` from 0 to 100. With `muted` set to `true` or `false` it has a mute button, and `note` is a line under it. `on_slider(id, value, muted)` runs many times during a drag, and when the mute button is pressed (`muted` is `nil` without one). When it waits for something slow, such as `http`, calls overlap: send only the newest value, as `apps/sound-mixer/script/sound_mixer.lua` does. A call without `on_slider` keeps the one given before; `false` removes it. `route`, optional too, draws a path of 2 to 4 `stops` (`icon` is `computer`, `server`, `shield`, `cloud` or `home`) with one hop fewer between them. A `tone` is `ok`, `warn`, `error` or `idle`; `note` says the state in words, and `switch_id` names the tile's switch to show at the top of the card. The Home card then shows only the route, and the drawer everything. `summary`, `split`, `day` and `keys` stand alone on the card the same way; [ui.md](ui.md#the-ui-capability) says what each draws. The times of a `day` are minutes after midnight on this device, 0 to 1440, and a block whose `stop` comes before its `start` runs past midnight. A script's `hotkey_id` is the one `bricolo status` lists, such as `h1`. `play_id` names the tile's switch to draw as a play button next to the sliders. Only for what is worth a glance on Home; switches and buttons go in the tile. |
 | `bricolo.ui.clear_widget()` | `true` | Removes the widget. |
 | `bricolo.ui.show_panel{kind=, title=, text=, choices=, timeout_ms=, on_choice=, on_review=}` | panel id | Shows a floating panel. `kind` is `"caption"`, `"toast"`, `"choice_list"` or `"review"`. `on_choice(index, label)` gets a 1-based index, or `nil, nil` when the user dismisses the list. `on_review(accepted, text)` gets the edited text. A review with `choices` shows them as buttons under the text; a press calls `on_review(false, text)`, then the review's `on_choice(index, label)`. |
 | `bricolo.ui.caption(text [, timeout_ms])` / `bricolo.ui.toast(text [, timeout_ms])` | panel id | Shortcuts for `show_panel`. A toast hides after 4 seconds unless `timeout_ms` says otherwise. |

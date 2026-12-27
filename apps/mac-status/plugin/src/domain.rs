@@ -193,6 +193,21 @@ pub fn proc_row(p: &Proc) -> (String, String) {
     )
 }
 
+/// The processes on the Home card, each as its name, "45%", "1.2 GB" and
+/// how much of the bar it fills. CPU is a share of one core, so a process
+/// on several cores fills the bar.
+pub fn proc_bar(p: &Proc) -> (String, String, String, u8) {
+    (
+        p.name.clone(),
+        format!("{:.0}%", p.cpu),
+        bytes(p.memory),
+        percent(f64::from(p.cpu), 100.0),
+    )
+}
+
+/// From here a reading stands out on the card.
+pub const HIGH: u8 = 90;
+
 /// A choice-list entry: "Safari  45% · 1.2 GB  (pid 812)".
 pub fn proc_choice(p: &Proc) -> String {
     format!(
@@ -423,6 +438,15 @@ Pages occupied by compressor:            100000.
         assert_eq!(bytes(1288 << 20), "1.3 GB");
         let x = p(812, "Safari", 45.4, 340);
         assert_eq!(proc_row(&x), ("Safari".into(), "45% · 340 MB".into()));
+        assert_eq!(
+            proc_bar(&x),
+            ("Safari".into(), "45%".into(), "340 MB".into(), 45)
+        );
+        let busy = p(1, "rustc", 640.0, 1);
+        assert_eq!(
+            (proc_bar(&busy).1.as_str(), proc_bar(&busy).3),
+            ("640%", 100)
+        );
         assert_eq!(proc_choice(&x), "Safari  45% · 340 MB  (pid 812)");
     }
 

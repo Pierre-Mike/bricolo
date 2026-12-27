@@ -149,7 +149,8 @@ fn draw() {
     };
     let tile = ui::Tile {
         title: "Dictation".into(),
-        status_text: domain::tile_status(&s),
+        // The widget shows the shortcuts, as the user set them.
+        status_text: String::new(),
         switches: vec![
             switch("review", "Review before pasting", REVIEW_DEFAULT),
             switch("live", "Show the words while talking", true),
@@ -164,6 +165,27 @@ fn draw() {
         log::write(
             Level::Warn,
             &format!("cannot set the tile: {}", describe(e)),
+        );
+    }
+    let hint = |label: &str, id: &str| ui::KeyHint {
+        label: label.into(),
+        hotkey_id: id.into(),
+    };
+    let mut keys = vec![];
+    if s.hold.is_some() {
+        keys.push(hint("Hold to talk", HOLD_ID));
+    }
+    keys.push(hint("Start and stop", CHORD_ID));
+    let widget = ui::KeysWidget {
+        title: "Dictation".into(),
+        keys,
+        switch_id: Some("review".into()),
+        rows: vec![],
+    };
+    if let Err(e) = ui::set_keys_widget(&widget) {
+        log::write(
+            Level::Warn,
+            &format!("cannot set the widget: {}", describe(e)),
         );
     }
 }

@@ -25,8 +25,9 @@ use bricolo_providers::shell::Output;
 use bricolo_providers::system::Power;
 use bricolo_providers::tts::TtsStatus;
 use bricolo_providers::ui::{
-    Button, Gauge, Panel, PanelKind, Route, RouteHop, RouteIcon, RouteStop, Slider, Switch, Tile,
-    Tone, Widget, WidgetRow,
+    Button, Day, DayTrack, Gauge, KeyHint, Keys, Panel, PanelKind, Route, RouteHop, RouteIcon,
+    RouteStop, Slider, Split, SplitPart, Stat, Summary, SummaryBar, Switch, Tile, Tone, Widget,
+    WidgetRow,
 };
 use bricolo_providers::window::{Rect, Screen, WindowInfo};
 use bricolo_providers::{AppChange, AppEvent, FileChange, FileEvent, SystemEvent};
@@ -1030,8 +1031,12 @@ impl FromLua for TileArg {
 /// `set_widget{title=, rows={{label=, value=}}, gauges={{label=, value=,
 /// fill=, marks=, now=, note=}}, sliders={{id=, label=, value=, muted=,
 /// note=}}, on_slider=fn(id, value, muted), route={stops={{icon=, label=}},
-/// hops={{tone=, value=}}, tone=, note=, detail=, switch_id=}}`; `gauges`,
-/// `sliders` and `route` are optional.
+/// hops={{tone=, value=}}, tone=, note=, detail=, switch_id=},
+/// summary={stats={{label=, value=, tone=}}, heading=, bars={{label=,
+/// value=, note=, fill=}}, button_id=}, split={value=, note=,
+/// parts={{label=, value=, share=}}}, day={now=, tracks={{label=, value=,
+/// start=, stop=}}, note=}, keys={hints={{label=, hotkey_id=}}, switch_id=},
+/// play_id=}`; all but `title` and `rows` are optional.
 struct WidgetArg {
     widget: Widget,
     on_slider: Handler,
@@ -1044,7 +1049,7 @@ fn route_tone(t: &Table) -> mlua::Result<Tone> {
         Some("error") => Ok(Tone::Error),
         None | Some("idle") => Ok(Tone::Idle),
         Some(other) => Err(mlua::Error::runtime(format!(
-            "bricolo.ui.set_widget: a route's tone is ok, warn, error or idle, not {other}"
+            "bricolo.ui.set_widget: a tone is ok, warn, error or idle, not {other}"
         ))),
     }
 }
@@ -1083,6 +1088,95 @@ fn route(t: &Table) -> mlua::Result<Route> {
         detail: t.get::<Option<String>>("detail")?.unwrap_or_default(),
         switch_id: t.get("switch_id")?,
     })
+}
+
+/// A text field, empty when left out.
+fn text(t: &Table, key: &str) -> mlua::Result<String> {
+    Ok(t.get::<Option<String>>(key)?.unwrap_or_default())
+}
+
+/// The tables of the list under `key`, each read with `read`.
+fn list<T>(t: &Table, key: &str, read: fn(&Table) -> mlua::Result<T>) -> mlua::Result<Vec<T>> {
+    t.get::<Option<Vec<Table>>>(key)?
+        .unwrap_or_default()
+        .iter()
+        .map(read)
+        .collect()
+}
+
+fn summary(t: &Table) -> mlua::Result<Summary> {
+    Ok(Summary {
+        stats: list(t, "stats", |s| {
+            Ok(Stat {
+                label: text(s, "label")?,
+                value: text(s, "value")?,
+                tone: route_tone(s)?,
+            })
+        })?,
+        heading: text(t, "heading")?,
+        bars: list(t, "bars", |b| {
+            Ok(SummaryBar {
+                label: text(b, "label")?,
+                value: text(b, "value")?,
+                note: text(b, "note")?,
+                fill: percent(b.get::<Option<f64>>("fill")?.unwrap_or(0.0)),
+            })
+        })?,
+        button_id: t.get("button_id")?,
+    })
+}
+
+fn split(t: &Table) -> mlua::Result<Split> {
+    Ok(Split {
+        value: text(t, "value")?,
+        note: text(t, "note")?,
+        parts: list(t, "parts", |p| {
+            Ok(SplitPart {
+                label: text(p, "label")?,
+                value: text(p, "value")?,
+                share: percent(p.get::<Option<f64>>("share")?.unwrap_or(0.0)),
+            })
+        })?,
+    })
+}
+
+/// Minutes after midnight, clamped to one day.
+fn minutes(t: &Table, key: &str) -> mlua::Result<u16> {
+    let n = t.get::<Option<f64>>(key)?.unwrap_or(0.0);
+    Ok(n.round().clamp(0.0, 1440.0) as u16)
+}
+
+fn day(t: &Table) -> mlua::Result<Day> {
+    Ok(Day {
+        now: minutes(t, "now")?,
+        note: text(t, "note")?,
+        tracks: list(t, "tracks", |t| {
+            Ok(DayTrack {
+                label: text(t, "label")?,
+                value: text(t, "value")?,
+                start: minutes(t, "start")?,
+                // `end` is a Lua keyword.
+                end: minutes(t, "stop")?,
+            })
+        })?,
+    })
+}
+
+fn keys(t: &Table) -> mlua::Result<Keys> {
+    Ok(Keys {
+        hints: list(t, "hints", |k| {
+            Ok(KeyHint {
+                label: text(k, "label")?,
+                hotkey_id: k.get("hotkey_id")?,
+            })
+        })?,
+        switch_id: t.get("switch_id")?,
+    })
+}
+
+/// The optional table under `key`, read with `read`.
+fn part<T>(t: &Table, key: &str, read: fn(&Table) -> mlua::Result<T>) -> mlua::Result<Option<T>> {
+    t.get::<Option<Table>>(key)?.as_ref().map(read).transpose()
 }
 
 impl FromLua for WidgetArg {
@@ -1136,10 +1230,12 @@ impl FromLua for WidgetArg {
                 title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                 gauges,
                 sliders,
-                route: t
-                    .get::<Option<Table>>("route")?
-                    .map(|r| route(&r))
-                    .transpose()?,
+                play_id: t.get("play_id")?,
+                route: part(&t, "route", route)?,
+                summary: part(&t, "summary", summary)?,
+                split: part(&t, "split", split)?,
+                day: part(&t, "day", day)?,
+                keys: part(&t, "keys", keys)?,
                 rows,
             },
             on_slider: Handler::get(&t, "set_widget", "on_slider")?,

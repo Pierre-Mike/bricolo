@@ -86,7 +86,7 @@
     voice: { live: false, voice: "" },
     noise: { playing: false, color: "brown", volume: 40 },
     cities: new Set(F.citiesOn),
-    dictation: { review: true, pause_media: true, recording: params.get("recording") === "1" },
+    dictation: { review: true, live: true, pause_media: true, recording: params.get("recording") === "1" },
     mac: { battery: 87, charging: true },
     wireguard: { state: params.get("wg") in F.wireguard ? params.get("wg") : "up", kill_switch: true },
     mixer: copy(F.mixer),
@@ -145,13 +145,35 @@
     };
   }
 
-  function clockRows() {
-    return F.cities
-      .filter(([name]) => apps.cities.has(name))
-      .map(([name, zone]) => ({
-        label: name,
-        value: new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()),
-      }));
+  // `zone`'s time now: {text: "05:12", minutes, offset}, with the minutes
+  // since midnight there and the minutes it is ahead of UTC.
+  function clockIn(zone) {
+    const now = new Date();
+    const part = (options) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, ...options }).formatToParts(now);
+    const p = Object.fromEntries(part({ year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).map((x) => [x.type, Number(x.value)]));
+    const there = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    return {
+      text: `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`,
+      minutes: p.hour * 60 + p.minute,
+      offset: there / 60000 - Math.floor(now / 60000),
+    };
+  }
+
+  // apps/world-clock/plugin/src/domain.rs `tracks`: each city's 9 to 17 on
+  // this Mac's day.
+  function clockDay() {
+    const here = clockIn(undefined);
+    const local = (minute, t) => (((minute - (t.offset - here.offset)) % 1440) + 1440) % 1440;
+    return {
+      now: here.minutes,
+      tracks: F.cities
+        .filter(([name]) => apps.cities.has(name))
+        .map(([name, zone]) => {
+          const t = clockIn(zone);
+          return { label: name, value: t.text, start: local(540, t), end: local(1020, t) };
+        }),
+      note: "Blocks are 9:00 to 17:00 in each city",
+    };
   }
 
   // The node's UiSnapshot: tiles and widgets of running apps, by owner.
@@ -171,13 +193,14 @@
         ...copy(F.tiles["world-clock"]),
         switches: F.cities.map(([name]) => ({ id: name, label: name, on: apps.cities.has(name) })),
       };
-      const rows = clockRows();
-      if (rows.length) widgets["world-clock"] = { title: "World clock", rows };
+      const day = clockDay();
+      if (day.tracks.length) widgets["world-clock"] = { title: "World clock", day, rows: [] };
     }
     if (running("mac-status")) {
       const w = copy(F.widgets["mac-status"]);
       w.rows[0].value = `${apps.mac.battery}%, ${apps.mac.charging ? "on power" : "on battery"}`;
       widgets["mac-status"] = w;
+      tiles["mac-status"] = copy(F.tiles["mac-status"]);
     }
     if (running("wireguard")) {
       const w = copy(F.wireguard[apps.wireguard.state]);
@@ -204,12 +227,9 @@
         ...copy(F.tiles["brown-noise"]),
         status_text: `${n.playing ? "Playing" : "Stopped"} · ${label} · ${n.volume}%`,
         switches: [{ id: "play", label: "Play", on: n.playing }],
-        buttons: [
-          { id: "down", label: "Volume −" },
-          { id: "up", label: "Volume +" },
-          ...F.noiseColors.map(([id, l]) => ({ id, label: `${id === n.color ? "● " : ""}${l}` })),
-        ],
+        buttons: F.noiseColors.map(([id, l]) => ({ id, label: `${id === n.color ? "● " : ""}${l}` })),
       };
+      widgets["brown-noise"] = { title: "Noise", sliders: [{ id: "volume", label, value: n.volume }], play_id: "play", rows: [] };
     }
     if (findScript("sound_mixer")?.state === "running") {
       const m = apps.mixer;
@@ -232,8 +252,8 @@
     if (running("dictation")) {
       const t = copy(F.tiles.dictation);
       for (const sw of t.switches) sw.on = apps.dictation[sw.id];
-      if (apps.dictation.recording) t.status_text = "Recording…";
       tiles.dictation = t;
+      widgets.dictation = copy(F.widgets.dictation);
     }
     return { tiles, widgets, panels: copy(panels) };
   }
@@ -447,11 +467,8 @@
 
   function onButton(who, id) {
     if (who === "brown-noise") {
-      const n = apps.noise;
-      if (id === "up") n.volume = Math.min(100, n.volume + 10);
-      else if (id === "down") n.volume = Math.max(0, n.volume - 10);
-      else n.color = id;
-      log(who, "debug", id === "up" || id === "down" ? `volume ${n.volume}%` : `color ${id}`);
+      apps.noise.color = id;
+      log(who, "debug", `color ${id}`);
     } else if (who === "voice-agent" && id === "voice") {
       showPanel(who, "choice-list");
       log(who, "debug", "showing 11 voices");
@@ -602,7 +619,8 @@
         } else if (a.kind === "slider") {
           const s = ui.widgets[a.owner]?.sliders?.find((x) => x.id === a.id);
           if (!s) return { error: `${a.owner} has no slider ${a.id}` };
-          Object.assign(apps.mixer.find((x) => x.id === a.id), { value: a.value ?? s.value, muted: a.muted ?? s.muted });
+          if (a.owner === "brown-noise") apps.noise.volume = a.value ?? s.value;
+          else Object.assign(apps.mixer.find((x) => x.id === a.id), { value: a.value ?? s.value, muted: a.muted ?? s.muted });
         } else if (a.kind === "choice" || a.kind === "review") {
           const kind = a.kind === "choice" ? "choice-list" : "review";
           const i = panels.findIndex((p) => p.id === a.panel && p.kind === kind);

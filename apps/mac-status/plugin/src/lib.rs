@@ -1,9 +1,10 @@
 //! mac-status: a live view of this Mac in the hub, refreshed every second.
 //!
-//! The widget shows CPU, GPU and memory as gauges, each with a graph of
-//! its last two minutes that scrolls as samples come in, like Activity
-//! Monitor or Stats. Then battery, free
-//! disk and the busiest processes. The tile repeats CPU, GPU and memory on
+//! The Home card shows CPU, GPU and memory as numbers, then the three
+//! busiest apps with the "Quit a process…" button under them. The drawer
+//! shows the numbers as gauges, each with a graph of its last two minutes
+//! that scrolls as samples come in, like Activity Monitor or Stats, then
+//! battery, free disk and the busiest processes. The tile repeats CPU, GPU and memory on
 //! its status line and has two buttons: "Quit a process…" (SIGTERM, so the
 //! app can save) and "Force kill…" (SIGKILL). Each opens a choice list of
 //! the busiest processes; picking one stops or kills it.
@@ -43,6 +44,8 @@ use domain::{History, Proc, ProcHistory};
 
 /// Processes listed in the widget.
 const WIDGET_PROCS: usize = 8;
+/// Processes on the Home card.
+const CARD_PROCS: usize = 3;
 /// Processes offered in the kill list.
 const CHOICE_PROCS: usize = 15;
 /// Battery and disk change slowly: read them every this many ticks.
@@ -62,8 +65,8 @@ struct State {
     slow_rows: Vec<(String, String)>,
     /// Recent process lists, averaged for the rows and the kill list.
     procs: ProcHistory,
-    /// Process rows from the last redraw.
-    proc_rows: Vec<(String, String)>,
+    /// The busiest processes at the last redraw.
+    busiest: Vec<Proc>,
     cpu: History,
     gpu: History,
     memory: History,
@@ -158,6 +161,10 @@ async fn draw() {
         (s.cpu.values(), s.gpu.values(), s.memory.values())
     });
 
+    let stats = [("CPU", Some(cpu)), ("GPU", gpu), ("Memory", mem_pct)]
+        .into_iter()
+        .filter_map(|(label, pct)| Some(stat(label, pct?)))
+        .collect();
     let mut graphs = vec![graph("CPU", cpu, format!("{cores} cores"), cpu_hist)];
     if let Some(g) = gpu {
         graphs.push(graph("GPU", g, String::new(), gpu_hist));
@@ -175,32 +182,40 @@ async fn draw() {
         ));
     }
 
-    let mut rows = STATE.with_borrow_mut(|s| {
+    let (mut rows, bars) = STATE.with_borrow_mut(|s| {
         s.procs.push(procs);
         if tick == 1 || tick % PROCS_EVERY == 0 {
-            s.proc_rows = domain::top(&s.procs.average(), WIDGET_PROCS)
-                .iter()
-                .map(domain::proc_row)
-                .collect();
+            s.busiest = domain::top(&s.procs.average(), WIDGET_PROCS);
         }
         let mut rows = s.slow_rows.clone();
-        if !s.proc_rows.is_empty() {
+        if !s.busiest.is_empty() {
             rows.push(("Busiest apps".into(), "CPU · memory, average".into()));
         }
-        rows.extend(s.proc_rows.iter().cloned());
-        rows
+        rows.extend(s.busiest.iter().map(domain::proc_row));
+        let bars: Vec<_> = s.busiest.iter().take(CARD_PROCS).map(bar).collect();
+        (rows, bars)
     });
     rows.truncate(16);
 
-    let widget = ui::GraphWidget {
+    let widget = ui::SummaryWidget {
         title: "This Mac".into(),
+        summary: ui::Summary {
+            stats,
+            heading: if bars.is_empty() {
+                String::new()
+            } else {
+                "Busiest apps, average CPU".into()
+            },
+            bars,
+            button_id: Some(QUIT.into()),
+        },
         graphs,
         rows: rows
             .into_iter()
             .map(|(label, value)| ui::WidgetRow { label, value })
             .collect(),
     };
-    if let Err(e) = ui::set_graph_widget(&widget) {
+    if let Err(e) = ui::set_summary_widget(&widget) {
         warn(&format!("cannot set the widget: {e:?}"));
     }
 
@@ -221,6 +236,28 @@ async fn draw() {
     };
     if let Err(e) = ui::set_tile(&tile) {
         warn(&format!("cannot set the tile: {e:?}"));
+    }
+}
+
+fn stat(label: &str, pct: u8) -> ui::Stat {
+    ui::Stat {
+        label: label.into(),
+        value: format!("{pct}%"),
+        tone: if pct >= domain::HIGH {
+            ui::Tone::Warn
+        } else {
+            ui::Tone::Ok
+        },
+    }
+}
+
+fn bar(p: &Proc) -> ui::SummaryBar {
+    let (label, value, note, fill) = domain::proc_bar(p);
+    ui::SummaryBar {
+        label,
+        value,
+        note,
+        fill,
     }
 }
 

@@ -1,5 +1,6 @@
-//! brown-noise: a noise machine in a hub tile. A Play switch, volume
-//! buttons and one button per noise color. Brown is the default.
+//! brown-noise: a noise machine in the hub. Its card is a small player: a
+//! play button and a volume slider. The drawer adds one button per noise
+//! color. Brown is the default.
 //!
 //! A port of the brown_noise.lua script. `audio` loops noise_<color>.wav
 //! from the `sounds` folder with no gap and changes the volume while it
@@ -123,17 +124,17 @@ async fn set_playing(on: bool) {
 }
 
 async fn press(id: &str) {
-    if id == "down" || id == "up" {
-        let v = domain::stepped(volume(), id == "up", settings().step);
-        save("volume", &v.to_string());
-        if let Some(s) = sound() {
-            let _ = audio::set_volume(s, volume()).await;
-        }
-    } else {
-        save("color", id);
-        if sound().is_some() {
-            play().await;
-        }
+    save("color", id);
+    if sound().is_some() {
+        play().await;
+    }
+    draw();
+}
+
+async fn set_volume(v: u8) {
+    save("volume", &v.to_string());
+    if let Some(s) = sound() {
+        let _ = audio::set_volume(s, v).await;
     }
     draw();
 }
@@ -157,6 +158,20 @@ fn draw() {
     if let Err(e) = ui::set_tile(&tile) {
         log::write(Level::Warn, &format!("cannot set the tile: {e:?}"));
     }
+    let widget = ui::SliderWidget {
+        title: "Noise".into(),
+        sliders: vec![ui::Slider {
+            id: domain::VOLUME.into(),
+            label: domain::label_of(&color).into(),
+            value: volume(),
+            note: String::new(),
+        }],
+        play_id: Some("play".into()),
+        rows: vec![],
+    };
+    if let Err(e) = ui::set_slider_widget(&widget) {
+        log::write(Level::Warn, &format!("cannot set the widget: {e:?}"));
+    }
 }
 
 impl Guest for Plugin {
@@ -175,6 +190,12 @@ impl Guest for Plugin {
         match event {
             Event::Ui(UiEvent::Switch(s)) => set_playing(s.on).await,
             Event::Ui(UiEvent::Button(id)) => press(&id).await,
+            // The slider: see `slider` in wit/ui.wit.
+            Event::Ui(UiEvent::Choice(c)) => {
+                if let Some(v) = domain::dragged(&c.panel, c.index) {
+                    set_volume(v).await;
+                }
+            }
             _ => {}
         }
     }
