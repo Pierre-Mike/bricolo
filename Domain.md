@@ -39,7 +39,7 @@ The hub's first view: one line for what needs attention, one for setting up the 
 The status line, switches and buttons a script or plugin shows inside its card through the `ui` capability. The WIT and the code call them a `tile` (`set-tile`).
 
 **Widget**:
-A display-only view of a value worth glancing at, such as the time in other cities or the battery level, shown on the app's card on Home and in its drawer's Overview. It has no switches or buttons, and most apps have none.
+A view of a value worth glancing at, such as the time in other cities or the battery level, shown on the app's card on Home and in its drawer's Overview. It can have sliders, such as a volume, and can name one of the app's controls for the hub to draw inside it. Most apps have none.
 
 **Card**:
 The hub's box for one plugin or script on Home: its name and state, its status line, its widget, its main switch and the switches the user added to it. A click opens its drawer. The Apps view shows each app as a row instead.

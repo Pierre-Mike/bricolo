@@ -44,6 +44,12 @@ const MAX_SLIDERS: usize = 16;
 const MAX_MARKS: u8 = 32;
 const MAX_HISTORY: usize = 120;
 const MAX_STOPS: usize = 4;
+const MAX_STATS: usize = 4;
+const MAX_BARS: usize = 8;
+const MAX_PARTS: usize = 6;
+const MAX_KEYS: usize = 4;
+/// Minutes in a day.
+const DAY: u16 = 1440;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switch {
@@ -82,15 +88,113 @@ pub struct Widget {
     /// Bars drawn above the rows; empty for a plain widget.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gauges: Vec<Gauge>,
-    /// Drawn between the gauges and the rows. Only scripts can set them: a
-    /// new `ui-event` case in the WIT would stop plugins built before it.
+    /// Drawn between the gauges and the rows. A plugin hears of a move as a
+    /// choice: a new `ui-event` case in the WIT would stop plugins built
+    /// before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sliders: Vec<Slider>,
+    /// The tile's switch drawn as a play button next to the sliders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_id: Option<String>,
     /// Drawn above the rest. The Home card then shows only the route, and
     /// the drawer everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
+    /// Like `route`, these four stand alone on the Home card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Summary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<Split>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<Day>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Keys>,
     pub rows: Vec<WidgetRow>,
+}
+
+/// A few numbers, then the list behind them. `button_id` names the tile's
+/// button to show under the bars.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    pub stats: Vec<Stat>,
+    #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
+    pub bars: Vec<SummaryBar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stat {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// `fill` is 0 to 100.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryBar {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub note: String,
+    pub fill: u8,
+}
+
+/// A total and its 2 to [`MAX_PARTS`] parts, drawn as one bar cut into
+/// blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Split {
+    pub value: String,
+    pub note: String,
+    pub parts: Vec<SplitPart>,
+}
+
+/// `share` is the part's percentage of the bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitPart {
+    pub label: String,
+    pub value: String,
+    pub share: u8,
+}
+
+/// This device's day, midnight to midnight, one line per track. Times are
+/// minutes after midnight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Day {
+    pub now: u16,
+    pub tracks: Vec<DayTrack>,
+    /// What the blocks stand for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// A block of the day. One whose `end` comes before its `start` runs past
+/// midnight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayTrack {
+    pub label: String,
+    pub value: String,
+    pub start: u16,
+    pub end: u16,
+}
+
+/// The owner's shortcuts and what they do. The hub looks up the chord bound
+/// to each id, so a changed shortcut shows as it is now. `switch_id` names
+/// the tile's switch to show under them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Keys {
+    pub hints: Vec<KeyHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyHint {
+    pub label: String,
+    pub hotkey_id: String,
 }
 
 /// How a hop, or a whole route, is doing.
@@ -474,7 +578,94 @@ fn check_widget(widget: &Widget) -> Result<(), CallError> {
             return Err(CallError::Failed("a slider's value is 0 to 100".into()));
         }
     }
-    widget.route.as_ref().map_or(Ok(()), check_route)
+    check_id("the play id", &widget.play_id)?;
+    if let Some(route) = &widget.route {
+        check_route(route)?;
+    }
+    if let Some(summary) = &widget.summary {
+        check_summary(summary)?;
+    }
+    if let Some(split) = &widget.split {
+        check_split(split)?;
+    }
+    if let Some(day) = &widget.day {
+        check_day(day)?;
+    }
+    if let Some(keys) = &widget.keys {
+        check_keys(keys)?;
+    }
+    Ok(())
+}
+
+fn check_id(what: &str, id: &Option<String>) -> Result<(), CallError> {
+    check_len(what, id.as_deref().unwrap_or_default(), MAX_TITLE)
+}
+
+fn check_count(what: &str, n: usize, min: usize, max: usize) -> Result<(), CallError> {
+    if !(min..=max).contains(&n) {
+        return Err(CallError::Failed(format!(
+            "{what}: {min} to {max}, not {n}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_summary(s: &Summary) -> Result<(), CallError> {
+    check_count("a summary's stats", s.stats.len(), 1, MAX_STATS)?;
+    check_count("a summary's bars", s.bars.len(), 0, MAX_BARS)?;
+    check_len("the summary's heading", &s.heading, MAX_TITLE)?;
+    for stat in &s.stats {
+        check_len("a stat label", &stat.label, MAX_TITLE)?;
+        check_len("a stat value", &stat.value, MAX_TITLE)?;
+    }
+    for bar in &s.bars {
+        check_len("a bar label", &bar.label, MAX_TITLE)?;
+        check_len("a bar value", &bar.value, MAX_TITLE)?;
+        check_len("a bar note", &bar.note, MAX_TITLE)?;
+        if bar.fill > 100 {
+            return Err(CallError::Failed("a bar's fill is 0 to 100".into()));
+        }
+    }
+    check_id("the summary's button id", &s.button_id)
+}
+
+fn check_split(s: &Split) -> Result<(), CallError> {
+    check_count("a split's parts", s.parts.len(), 2, MAX_PARTS)?;
+    check_len("the split's value", &s.value, MAX_TITLE)?;
+    check_len("the split's note", &s.note, MAX_TITLE)?;
+    for part in &s.parts {
+        check_len("a part label", &part.label, MAX_TITLE)?;
+        check_len("a part value", &part.value, MAX_TITLE)?;
+        if part.share > 100 {
+            return Err(CallError::Failed("a part's share is 0 to 100".into()));
+        }
+    }
+    Ok(())
+}
+
+fn check_day(d: &Day) -> Result<(), CallError> {
+    check_count("a day's tracks", d.tracks.len(), 1, MAX_ROWS)?;
+    check_len("the day's note", &d.note, MAX_TITLE)?;
+    for track in &d.tracks {
+        check_len("a track label", &track.label, MAX_TITLE)?;
+        check_len("a track value", &track.value, MAX_TITLE)?;
+    }
+    let mut times = d.tracks.iter().flat_map(|t| [t.start, t.end]);
+    if d.now > DAY || times.any(|t| t > DAY) {
+        return Err(CallError::Failed(format!(
+            "a day's times are 0 to {DAY} minutes"
+        )));
+    }
+    Ok(())
+}
+
+fn check_keys(k: &Keys) -> Result<(), CallError> {
+    check_count("a widget's keys", k.hints.len(), 1, MAX_KEYS)?;
+    for hint in &k.hints {
+        check_len("a key label", &hint.label, MAX_TITLE)?;
+        check_len("a hotkey id", &hint.hotkey_id, MAX_TITLE)?;
+    }
+    check_id("the keys' switch id", &k.switch_id)
 }
 
 fn check_route(route: &Route) -> Result<(), CallError> {
@@ -1028,6 +1219,94 @@ mod tests {
             let mut w = widget();
             w.route = Some(bad);
             assert!(ui.set_widget(&caller, w).is_err());
+        }
+    }
+
+    fn faces() -> Widget {
+        Widget {
+            summary: Some(Summary {
+                stats: vec![Stat {
+                    label: "CPU".into(),
+                    value: "95%".into(),
+                    tone: Tone::Warn,
+                }],
+                heading: "Busiest".into(),
+                bars: vec![SummaryBar {
+                    label: "Xcode".into(),
+                    value: "31%".into(),
+                    note: "2.8 GB".into(),
+                    fill: 31,
+                }],
+                button_id: Some("quit".into()),
+            }),
+            split: Some(Split {
+                value: "1.42 s".into(),
+                note: "to reply".into(),
+                parts: vec![SplitPart::default(); 2],
+            }),
+            day: Some(Day {
+                now: 732,
+                tracks: vec![DayTrack {
+                    label: "Tokyo".into(),
+                    value: "05:12".into(),
+                    start: 960,
+                    end: 0,
+                }],
+                note: "Work hours".into(),
+            }),
+            keys: Some(Keys {
+                hints: vec![KeyHint {
+                    label: "Hold to talk".into(),
+                    hotkey_id: "h2".into(),
+                }],
+                switch_id: Some("review".into()),
+            }),
+            play_id: Some("play".into()),
+            ..widget()
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_split_day_and_keys_ride_on_the_widget() {
+        let (ui, _) = ui();
+        let caller = Caller::new("p");
+        let w = faces();
+        ui.set_widget(&caller, w.clone()).unwrap();
+        assert_eq!(ui.snapshot().widgets["p"], w);
+        let json = serde_json::to_value(&w).unwrap();
+        assert_eq!(json["summary"]["stats"][0]["tone"], "warn");
+        assert_eq!(json["summary"]["button_id"], "quit");
+        assert_eq!(json["split"]["parts"][1]["share"], 0);
+        assert_eq!(json["day"]["tracks"][0]["start"], 960);
+        assert_eq!(json["keys"]["hints"][0]["hotkey_id"], "h2");
+        assert_eq!(json["play_id"], "play");
+        let plain = serde_json::to_value(widget()).unwrap();
+        for key in ["summary", "split", "day", "keys", "play_id"] {
+            assert!(plain.get(key).is_none(), "{key} on a plain widget");
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_summaries_splits_days_and_keys_are_refused() {
+        let (ui, _) = ui();
+        let caller = Caller::new("p");
+        let bad: [fn(&mut Widget); 11] = [
+            |w| w.summary.as_mut().unwrap().stats.clear(),
+            |w| w.summary.as_mut().unwrap().stats = vec![Stat::default(); MAX_STATS + 1],
+            |w| w.summary.as_mut().unwrap().bars = vec![SummaryBar::default(); MAX_BARS + 1],
+            |w| w.summary.as_mut().unwrap().bars[0].fill = 101,
+            |w| w.split.as_mut().unwrap().parts.truncate(1),
+            |w| w.split.as_mut().unwrap().parts[0].share = 101,
+            |w| w.day.as_mut().unwrap().tracks.clear(),
+            |w| w.day.as_mut().unwrap().now = DAY + 1,
+            |w| w.day.as_mut().unwrap().tracks[0].end = DAY + 1,
+            |w| w.keys.as_mut().unwrap().hints.clear(),
+            |w| w.play_id = Some("x".repeat(MAX_TITLE + 1)),
+        ];
+        for (i, spoil) in bad.iter().enumerate() {
+            let mut w = faces();
+            spoil(&mut w);
+            assert!(ui.set_widget(&caller, w).is_err(), "case {i}");
         }
     }
 

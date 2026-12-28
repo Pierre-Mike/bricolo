@@ -31,13 +31,17 @@ const SYMBOLS = {
 // Modifiers in the order macOS menus show them: ⌃ ⌥ ⇧ ⌘.
 const ORDER = ["⌃", "⌥", "⇧", "⌘"];
 
-// "cmd+alt+h" as "⌥⌘H". "cmd++" names the + key.
-export function chordLabel(text) {
+// "cmd+alt+h" as the keys to press, ["⌥", "⌘", "H"]. "cmd++" names the
+// + key.
+export function chordKeys(text) {
   const parts = text.endsWith("++") ? [...text.slice(0, -2).split("+"), "+"] : text.split("+");
   const symbols = parts.map((part) => SYMBOLS[part.toLowerCase()] ?? part.toUpperCase());
   const mods = symbols.filter((s) => ORDER.includes(s)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-  return [...mods, ...symbols.filter((s) => !ORDER.includes(s))].join("");
+  return [...mods, ...symbols.filter((s) => !ORDER.includes(s))];
 }
+
+// The same as one word: "⌥⌘H".
+export const chordLabel = (text) => chordKeys(text).join("");
 
 // A hotkey id as a person reads it: numbered ids like "h2" say nothing,
 // so they read "Shortcut 2"; any other id is its own name.

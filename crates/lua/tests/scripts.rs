@@ -964,7 +964,12 @@ assert(bricolo.ui.set_widget{title = "Clock", rows = { {label = "Paris", value =
   gauges = { {label = "Day", value = "40%", fill = 40.4, marks = 24, now = 55, note = "until midnight"} },
   sliders = { {id = "music", label = "Music", value = 39.6, muted = false}, {id = "light"} },
   route = { stops = { {icon = "computer", label = "Mac"}, {icon = "cloud", label = "Web"} },
-    hops = { {tone = "ok", value = "38 ms"} }, tone = "warn", note = "Slow", switch_id = "review" }})
+    hops = { {tone = "ok", value = "38 ms"} }, tone = "warn", note = "Slow", switch_id = "review" },
+  summary = { stats = { {label = "CPU", value = "95%", tone = "warn"} }, bars = { {label = "Xcode", value = "31%", fill = 30.6} }, button_id = "quit" },
+  split = { value = "1.42 s", parts = { {label = "Listen", value = "0.31 s", share = 22}, {label = "Reply", share = 78} } },
+  day = { now = 732, tracks = { {label = "Tokyo", value = "05:12", start = 960, stop = 0} } },
+  keys = { hints = { {label = "Talk", hotkey_id = "h1"} }, switch_id = "review" },
+  play_id = "play" })
 local bad, why = pcall(bricolo.ui.set_widget, {title = "x", rows = {}, route = {tone = "pink"}})
 bricolo.log.info("bad tone: " .. tostring(bad) .. " " .. tostring(why))
 local cap = assert(bricolo.ui.caption("hello there"))
@@ -1015,6 +1020,17 @@ bricolo.log.info("panels " .. cap .. " " .. list .. " " .. review)
     assert_eq!((r.hops[0].tone, r.tone), (Tone::Ok, Tone::Warn));
     assert_eq!((r.note.as_str(), r.detail.as_str()), ("Slow", ""));
     assert_eq!(r.switch_id.as_deref(), Some("review"));
+    let s = widget.summary.as_ref().unwrap();
+    assert_eq!((s.stats[0].tone, s.bars[0].fill), (Tone::Warn, 31));
+    assert_eq!(s.button_id.as_deref(), Some("quit"));
+    let s = widget.split.as_ref().unwrap();
+    assert_eq!((s.parts[1].label.as_str(), s.parts[1].share), ("Reply", 78));
+    let d = widget.day.as_ref().unwrap();
+    assert_eq!((d.now, d.tracks[0].start, d.tracks[0].end), (732, 960, 0));
+    let k = widget.keys.as_ref().unwrap();
+    assert_eq!(k.hints[0].hotkey_id, "h1");
+    assert_eq!(k.switch_id.as_deref(), Some("review"));
+    assert_eq!(widget.play_id.as_deref(), Some("play"));
     assert_eq!(snap.panels.len(), 3);
     assert_eq!(snap.panels[0].panel.kind, PanelKind::Caption);
     assert_eq!(snap.panels[0].panel.text, "hello there");

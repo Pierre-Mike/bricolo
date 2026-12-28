@@ -38,23 +38,13 @@ pub const STAGES: [Stage; 4] = [
 ];
 
 impl Stage {
-    /// The row label: what the stage is and what it covers.
-    pub fn label(self) -> &'static str {
-        match self {
-            Stage::Listen => "1. Listen: turn wait + transcription",
-            Stage::FirstWord => "2. Claude: first word",
-            Stage::Sentence => "3. First sentence written + voiced",
-            Stage::Glue => "4. Glue: hand-off + playback",
-        }
-    }
-
-    /// The short name the "Optimize first" row shows.
+    /// The name the bar's legend and the "Optimize first" row show.
     pub fn short(self) -> &'static str {
         match self {
             Stage::Listen => "Listen",
-            Stage::FirstWord => "Claude first word",
+            Stage::FirstWord => "Claude, first word",
             Stage::Sentence => "First sentence",
-            Stage::Glue => "Glue",
+            Stage::Glue => "Playback",
         }
     }
 
@@ -169,12 +159,48 @@ fn secs(s: f64) -> String {
     format!("{s:.2} s")
 }
 
-/// The widget's rows for the last `window` turns of the log for `day`:
-/// the end-to-end wait, each stage's median and share of it, pocket-tts on
-/// its own, and the stage to work on first.
+fn recent(turns: &[Turn], window: usize) -> &[Turn] {
+    &turns[turns.len().saturating_sub(window)..]
+}
+
+/// Each stage's median over the turns that have every mark.
+fn stage_medians(turns: &[Turn]) -> Option<[f64; 4]> {
+    let full: Vec<[f64; 4]> = turns.iter().filter_map(|t| t.stages).collect();
+    (!full.is_empty())
+        .then(|| std::array::from_fn(|i| median(&full.iter().map(|s| s[i]).collect::<Vec<_>>())))
+}
+
+/// The wait and what it is made of, for the bar on the card.
+#[derive(Debug, PartialEq)]
+pub struct Split {
+    /// The median wait, "1.42 s".
+    pub total: String,
+    /// Each stage's name, median and percentage of the bar.
+    pub parts: Vec<(String, String, u8)>,
+}
+
+/// The split of the last `window` turns; none when no turn has every mark.
+pub fn split(turns: &[Turn], window: usize) -> Option<Split> {
+    let recent = recent(turns, window);
+    let medians = stage_medians(recent)?;
+    let sum: f64 = medians.iter().sum();
+    let responses: Vec<f64> = recent.iter().map(|t| t.response).collect();
+    let parts = STAGES.iter().zip(medians).map(|(stage, m)| {
+        let share = if sum > 0.0 { m / sum * 100.0 } else { 0.0 };
+        (stage.short().to_string(), secs(m), share.round() as u8)
+    });
+    Some(Split {
+        total: secs(median(&responses)),
+        parts: parts.collect(),
+    })
+}
+
+/// The widget's rows for the last `window` turns of the log for `day`: the
+/// slowest waits, pocket-tts on its own, and the stage to work on first.
+/// The median wait is here only when `split` can't show it.
 pub fn rows(turns: &[Turn], window: usize, day: &str) -> Vec<(String, String)> {
     let row = |l: &str, v: String| (l.to_string(), v);
-    let recent = &turns[turns.len().saturating_sub(window)..];
+    let recent = recent(turns, window);
     let Some(last) = recent.last() else {
         return vec![
             row("Turns", format!("none on {day}")),
@@ -182,22 +208,15 @@ pub fn rows(turns: &[Turn], window: usize, day: &str) -> Vec<(String, String)> {
         ];
     };
     let responses: Vec<f64> = recent.iter().map(|t| t.response).collect();
-    let mut out = vec![
-        row("End to end: you stop → it talks", secs(median(&responses))),
-        row("End to end, slowest 10%", secs(quantile(&responses, 0.9))),
-        row("Last turn", secs(last.response)),
-    ];
+    let medians = stage_medians(recent);
+    let mut out = Vec::new();
+    if medians.is_none() {
+        out.push(row("Starts replying after", secs(median(&responses))));
+    }
+    out.push(row("Slowest 10%", secs(quantile(&responses, 0.9))));
+    out.push(row("Last turn", secs(last.response)));
 
-    let full: Vec<[f64; 4]> = recent.iter().filter_map(|t| t.stages).collect();
-    if !full.is_empty() {
-        let medians: Vec<f64> = (0..STAGES.len())
-            .map(|i| median(&full.iter().map(|s| s[i]).collect::<Vec<_>>()))
-            .collect();
-        let sum: f64 = medians.iter().sum();
-        for (stage, m) in STAGES.iter().zip(&medians) {
-            let share = if sum > 0.0 { m / sum * 100.0 } else { 0.0 };
-            out.push(row(stage.label(), format!("{} · {share:.0}%", secs(*m))));
-        }
+    if let Some(medians) = medians {
         let tts: Vec<f64> = recent.iter().filter_map(|t| t.tts).collect();
         if !tts.is_empty() {
             out.push(row("pocket-tts alone (whole replies)", secs(median(&tts))));
@@ -299,15 +318,35 @@ mod tests {
                 .map(|(_, v)| v.as_str())
                 .unwrap_or_else(|| panic!("no row {l}: {rows:?}"))
         };
-        assert_eq!(get("End to end: you stop → it talks"), "2.71 s");
-        assert_eq!(get("End to end, slowest 10%"), "3.69 s");
+        assert_eq!(get("Slowest 10%"), "3.69 s");
         assert_eq!(get("Last turn"), "1.74 s");
-        // First word: medians of 3.216 and 1.048.
-        assert_eq!(get("2. Claude: first word"), "2.13 s · 79%");
         assert_eq!(get("pocket-tts alone (whole replies)"), "0.07 s");
-        assert_eq!(get("Optimize first"), "Claude first word");
+        assert_eq!(get("Optimize first"), "Claude, first word");
         assert_eq!(get("Turns"), "2 of 2 on 2026-11-19");
         assert!(rows.len() <= 16);
+    }
+
+    #[test]
+    fn the_split_adds_up_to_the_wait() {
+        let turns = parse_turns(format!("{WHOLE}\n{STREAMED}").as_bytes());
+        let split = split(&turns, 50).unwrap();
+        assert_eq!(split.total, "2.71 s");
+        // Medians of 3.216 and 1.048.
+        assert_eq!(
+            split.parts[1],
+            ("Claude, first word".into(), "2.13 s".into(), 79)
+        );
+        let shares: u32 = split.parts.iter().map(|p| u32::from(p.2)).sum();
+        assert!((98..=102).contains(&shares), "{split:?}");
+        assert_eq!(super::split(&[], 50), None);
+    }
+
+    #[test]
+    fn without_marks_the_wait_is_a_row() {
+        let turns = parse_turns(br#"{"response_s":2.0,"marks":{}}"#);
+        assert_eq!(split(&turns, 50), None);
+        let rows = rows(&turns, 50, "d");
+        assert_eq!(rows[0], ("Starts replying after".into(), "2.00 s".into()));
     }
 
     #[test]

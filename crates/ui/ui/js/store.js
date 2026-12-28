@@ -113,6 +113,16 @@ export function mainSwitch(a) {
   return switches.find((sw) => sw.id === id) ?? (switches.length === 1 ? switches[0] : null);
 }
 
+// Whether the app's card always shows this switch: at its top, or in its
+// widget as the play button or under the keys.
+export const onItsCard = (a, sw) => sw === mainSwitch(a) || sw.id === a.widget?.keys?.switch_id || sw.id === a.widget?.play_id;
+
+// The first value of a widget, {label, value}, for a line about the app.
+export function firstValue(w) {
+  const split = w?.split && { label: w.split.note, value: w.split.value };
+  return w?.gauges?.[0] ?? split ?? w?.day?.tracks?.[0] ?? w?.rows?.[0] ?? null;
+}
+
 // "ok", "warn", "err" or "off", for the dot next to an app's name.
 export function health(a) {
   const state = a.item.state;
