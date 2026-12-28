@@ -932,7 +932,15 @@ p.error {
   stroke-linejoin: round;
 }
 
-/* Sliders (js/controls.js), laid out like gauges. */
+.gauge.high .graph-area {
+  fill: var(--warn);
+}
+
+.gauge.high .graph-line {
+  stroke: var(--warn);
+}
+
+/* Sliders (js/controls.js). */
 .sliders {
   display: grid;
   gap: var(--sp-4);
@@ -998,6 +1006,328 @@ p.error {
 
 .slider-mute.on {
   color: var(--warn);
+}
+
+/* One line per slider. */
+.slider-name {
+  flex: 0 0 min(88px, 30%);
+  overflow: hidden;
+  font-size: var(--fs-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slider-line > b {
+  flex: none;
+  width: 38px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.widget-slider.muted .slider-name,
+.widget-slider.muted b {
+  color: var(--muted);
+}
+
+/* A play button next to its sliders. */
+.player {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+}
+
+.player .sliders {
+  flex: 1;
+  min-width: 0;
+}
+
+.play-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.play-button .icon {
+  fill: currentColor;
+}
+
+.play-button[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.play-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* A summary (js/widget.js): numbers, thin bars, a button. */
+.summary,
+.split,
+.day,
+.keys {
+  display: grid;
+  gap: var(--sp-5);
+}
+
+.stats {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-5);
+  margin: 0;
+}
+
+.stats dt {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.stats dd {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats dd.warn {
+  color: var(--warn-text);
+}
+
+.stats dd.error {
+  color: var(--err-text);
+}
+
+.summary-bars {
+  display: grid;
+  gap: var(--sp-4);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--border);
+}
+
+.summary-heading {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.summary-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-line b {
+  font-weight: 600;
+}
+
+.summary-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-track {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--track-off);
+}
+
+.summary-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* A split: the total, one bar cut into its parts, a legend. The parts take
+   the colors in order; the legend and the gaps tell them apart too. */
+.split-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-3);
+  margin: 0;
+  color: var(--muted);
+}
+
+.split-total b {
+  font-size: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.split-bar {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+}
+
+.split-bar i {
+  flex: 0 1 0;
+  min-width: 2px;
+  border-radius: 3px;
+  background: var(--part);
+}
+
+.split-parts {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.split-parts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-5);
+}
+
+.split-parts dt {
+  color: var(--muted);
+}
+
+.split-parts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.split-parts dt i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: var(--sp-3);
+  border-radius: 2px;
+  background: var(--part);
+}
+
+.split-bar i:nth-child(6n + 1),
+.split-parts > div:nth-child(6n + 1) {
+  --part: var(--accent);
+}
+
+.split-bar i:nth-child(6n + 2),
+.split-parts > div:nth-child(6n + 2) {
+  --part: var(--warn);
+}
+
+.split-bar i:nth-child(6n + 3),
+.split-parts > div:nth-child(6n + 3) {
+  --part: var(--ok);
+}
+
+.split-bar i:nth-child(6n + 4),
+.split-parts > div:nth-child(6n + 4) {
+  --part: var(--off);
+}
+
+.split-bar i:nth-child(6n + 5),
+.split-parts > div:nth-child(6n + 5) {
+  --part: var(--err);
+}
+
+.split-bar i:nth-child(6n + 6),
+.split-parts > div:nth-child(6n + 6) {
+  --part: var(--text);
+}
+
+/* A day, midnight to midnight, with a line at now. */
+.day-line {
+  position: relative;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+.day-line i {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.day-line.inside i {
+  background: var(--accent);
+}
+
+.day-line u {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+}
+
+.day-scale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: calc(-1 * var(--sp-3));
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+/* Keep noon under the middle: both ends take the same width. */
+.day-scale span {
+  flex: 1;
+  text-align: center;
+}
+
+.day-scale span:first-child {
+  text-align: left;
+}
+
+.day-scale span:last-child {
+  text-align: right;
+}
+
+/* An app's shortcuts. */
+.keys-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+
+.keys-switch {
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--border);
+  color: var(--text);
+}
+
+.keycaps {
+  display: flex;
+  gap: 3px;
+}
+
+.keycaps kbd {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 var(--sp-3);
+  border-bottom-width: 2px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+:is(.summary, .split, .day, .keys) + :is(.widget-rows, .gauges, .sliders),
+.player + .widget-rows {
+  margin-top: var(--sp-5);
 }
 
 .gauge-note {

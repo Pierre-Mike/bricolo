@@ -10,8 +10,8 @@ import { emptyState, h } from "./dom.js";
 import { chordLabel } from "./chord.js";
 import { icon } from "./icons.js";
 import { problemCount, problems, renderSetup, setupLeft, setupTotal } from "./home.js";
-import { actions, apps, displayName, health, mainSwitch, onHome, pinKey, prefs, view } from "./store.js";
-import { widgetBody } from "./widget.js";
+import { actions, apps, displayName, firstValue, health, mainSwitch, onHome, onItsCard, pinKey, prefs, view } from "./store.js";
+import { hasFace, widgetBody } from "./widget.js";
 
 // Which fold above the cards is open: "attention", "setup" or none.
 let unfolded = null;
@@ -32,22 +32,24 @@ function openOnKey(a) {
 }
 
 // A widget with graphs needs room to read: two columns.
-const wide = (a) => (a.widget?.gauges ?? []).some((g) => (g.history ?? []).length > 0);
+const wide = (a) => !hasFace(a.widget) && (a.widget?.gauges ?? []).some((g) => (g.history ?? []).length > 0);
 
 function statusLine(a) {
   if (a.item.error && health(a) !== "ok") {
     return h("p", { class: `card-status ${health(a) === "warn" ? "warn-text" : "error-text"}`, title: a.item.error }, a.item.error.split(":")[0]);
   }
   if (a.item.state === "disabled") return h("p", { class: "card-status meta" }, "Off");
-  // A route says it better, in its note.
-  if (a.widget?.route) return null;
+  // These say it better themselves.
+  const w = a.widget;
+  if (w?.route || w?.summary || w?.keys || w?.play_id) return null;
   if (a.tile?.status_text) return h("p", { class: "card-status" }, a.tile.status_text);
   return null;
 }
 
 function homeCard(a) {
-  const main = mainSwitch(a);
-  const pinned = (a.tile?.switches ?? []).filter((sw) => sw !== main && prefs.pins.has(pinKey(a.owner, sw.id)));
+  // The play button stands in for its switch.
+  const main = a.widget?.play_id && mainSwitch(a)?.id === a.widget.play_id ? null : mainSwitch(a);
+  const pinned = (a.tile?.switches ?? []).filter((sw) => !onItsCard(a, sw) && prefs.pins.has(pinKey(a.owner, sw.id)));
   const name = displayName(a);
   return h(
     "article",
@@ -68,7 +70,7 @@ function homeCard(a) {
       main ? h("span", { class: "switch-label", title: main.label || main.id }, h("span", { class: "switch-text" }, main.label || main.id), cardSwitch(a, main, "home")) : null,
     ),
     statusLine(a),
-    a.widget && a.item.state !== "disabled" ? widgetBody(a.widget, a.owner, "home") : null,
+    a.widget && a.item.state !== "disabled" ? widgetBody(a, "home") : null,
     pinned.length
       ? h(
           "div",
@@ -172,7 +174,7 @@ function appRow(a) {
   const name = displayName(a);
   const hotkeys = Object.values(a.item.hotkeys ?? {});
   // What the app says, else its widget's first value, else its state.
-  const first = a.widget?.gauges?.[0] ?? a.widget?.rows?.[0];
+  const first = firstValue(a.widget);
   const what =
     a.item.error && health(a) !== "ok"
       ? h("span", { class: `row-what ${health(a) === "warn" ? "warn-text" : "error-text"}`, title: a.item.error }, a.item.error.split(":")[0])

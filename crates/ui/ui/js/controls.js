@@ -195,12 +195,39 @@ function hold(slider) {
   window.addEventListener("blur", release);
 }
 
-// One of a widget's sliders. `where` as in controlSwitch.
-export function controlSlider(owner, slider, where = "") {
+// A switch drawn as a round play and stop button, for a widget's `play_id`.
+export function playButton(owner, sw, where = "") {
+  const state = shown(owner, sw);
+  const name = sw.label || sw.id;
+  return h(
+    "button",
+    {
+      class: `play-button${state.on ? " on" : ""}`,
+      title: state.on ? "Stop" : name,
+      "aria-label": name,
+      "aria-pressed": String(state.on),
+      "aria-busy": state.busy ? "true" : null,
+      "data-focus": `play:${where}:${owner}:${sw.id}`,
+      onclick: (e) => {
+        e.stopPropagation();
+        sendSwitch(owner, sw.id, !state.on);
+      },
+      // The card around it opens the app on Enter or Space.
+      onkeydown: (e) => (e.key === "Enter" || e.key === " ") && e.stopPropagation(),
+    },
+    icon(state.on ? "stop" : "play", { size: 20 }),
+  );
+}
+
+// One of a widget's sliders: mute, name, slider and value on one line, or
+// with `stacked` the name and value above the slider. `where` as in
+// controlSwitch.
+export function controlSlider(owner, slider, where = "", { stacked = false } = {}) {
   const s = shownSlider(owner, slider);
   const name = s.label || s.id;
-  const text = (value) => (s.muted ? "muted" : `${value}%`);
-  const out = h("b", {}, text(s.value));
+  // A muted slider keeps its value in sight: it is what unmuting goes back to.
+  const text = (value) => (s.muted ? `muted, ${value}%` : `${value}%`);
+  const out = h("b", {}, `${s.value}%`);
   const input = h("input", {
     type: "range",
     min: "0",
@@ -212,7 +239,7 @@ export function controlSlider(owner, slider, where = "") {
     onpointerdown: () => hold(input),
     oninput: () => {
       const value = Number(input.value);
-      out.textContent = text(value);
+      out.textContent = `${value}%`;
       input.setAttribute("aria-valuetext", text(value));
       sendSlider(owner, s.id, { value });
     },
@@ -240,8 +267,8 @@ export function controlSlider(owner, slider, where = "") {
   return h(
     "div",
     { class: s.muted ? "widget-slider muted" : "widget-slider", onclick: stop, onkeydown: (e) => e.key !== "Escape" && !e.metaKey && !e.ctrlKey && stop(e) },
-    h("div", { class: "gauge-top" }, h("span", {}, name), out),
-    h("div", { class: "slider-line" }, input, mute),
+    stacked ? h("div", { class: "gauge-top" }, h("span", {}, name), out) : null,
+    stacked ? h("div", { class: "slider-line" }, mute, input) : h("div", { class: "slider-line" }, mute, h("span", { class: "slider-name", title: name }, name), input, out),
     s.note ? h("p", { class: "gauge-note" }, s.note) : null,
   );
 }

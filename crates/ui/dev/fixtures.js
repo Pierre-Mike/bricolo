@@ -106,7 +106,6 @@
       imports: ["log", "kv", "ui", "audio", "disk"],
       settings: [
         ["sounds", "~/.config/bricolo/sounds/noise"],
-        ["step", 10],
       ],
       ui: {},
     },
@@ -276,12 +275,22 @@
       switches: [{ id: "play", label: "Play", on: false }],
       buttons: [],
     },
+    "mac-status": {
+      title: "This Mac",
+      status_text: "CPU 23% · GPU 6% · Memory 62%",
+      switches: [],
+      buttons: [
+        { id: "quit", label: "Quit a process…" },
+        { id: "kill", label: "Force kill…" },
+      ],
+    },
     "world-clock": { title: "Cities", status_text: "", switches: [], buttons: [] },
     dictation: {
       title: "Dictation",
-      status_text: "Hold Fn to talk, or ctrl+alt+shift+d to start and stop",
+      status_text: "",
       switches: [
         { id: "review", label: "Review before pasting", on: true },
+        { id: "live", label: "Show the words while talking", on: true },
         { id: "pause_media", label: "Pause music while recording", on: true },
       ],
       buttons: [
@@ -318,19 +327,45 @@
   ];
 
   const widgets = {
+    // From apps/voice-agent/plugin/src/speed.rs.
     "voice-agent": {
       title: "Voice agent speed",
+      split: {
+        value: "1.42 s",
+        note: "to start replying",
+        parts: [
+          { label: "Listen", value: "0.31 s", share: 22 },
+          { label: "Claude, first word", value: "0.64 s", share: 45 },
+          { label: "First sentence", value: "0.35 s", share: 25 },
+          { label: "Playback", value: "0.12 s", share: 8 },
+        ],
+      },
       rows: [
-        { label: "Turns", value: "50 of 214 today" },
-        { label: "Reply starts", value: "1.42 s median" },
-        { label: "Hearing you", value: "0.31 s" },
-        { label: "Thinking", value: "0.64 s" },
-        { label: "First audio", value: "0.47 s" },
-        { label: "Slowest", value: "3.9 s, 14:02" },
+        { label: "Slowest 10%", value: "3.10 s" },
+        { label: "Last turn", value: "1.31 s" },
+        { label: "pocket-tts alone (whole replies)", value: "0.09 s" },
+        { label: "Optimize first", value: "Claude, first word" },
+        { label: "Look at", value: "prompt size, model, tools" },
+        { label: "Turns", value: "50 of 214 on 2026-12-26" },
       ],
     },
+    // From apps/mac-status/plugin/src/lib.rs.
     "mac-status": {
       title: "This Mac",
+      summary: {
+        stats: [
+          { label: "CPU", value: "23%", tone: "ok" },
+          { label: "GPU", value: "6%", tone: "ok" },
+          { label: "Memory", value: "62%", tone: "ok" },
+        ],
+        heading: "Busiest apps, average CPU",
+        bars: [
+          { label: "Google Chrome", value: "45%", note: "1.2 GB", fill: 45 },
+          { label: "Xcode", value: "31%", note: "2.8 GB", fill: 31 },
+          { label: "Slack", value: "9%", note: "640 MB", fill: 9 },
+        ],
+        button_id: "quit",
+      },
       gauges: [
         { label: "CPU", value: "23%", fill: 23, marks: 20, note: "10 cores", history: [8, 9, 14, 31, 62, 48, 22, 17, 12, 9, 11, 35, 71, 88, 54, 30, 19, 14, 21, 23] },
         { label: "GPU", value: "6%", fill: 6, marks: 20, note: "", history: [2, 3, 2, 4, 12, 18, 9, 4, 3, 3, 2, 5, 22, 31, 14, 6, 4, 3, 5, 6] },
@@ -339,7 +374,28 @@
       rows: [
         { label: "Battery", value: "87%, on power" },
         { label: "Disk", value: "187 GB free" },
+        { label: "Busiest apps", value: "CPU · memory, average" },
+        { label: "Google Chrome", value: "45% · 1.2 GB" },
+        { label: "Xcode", value: "31% · 2.8 GB" },
+        { label: "Slack", value: "9% · 640 MB" },
+        { label: "WindowServer", value: "8% · 410 MB" },
+        { label: "Finder", value: "3% · 180 MB" },
+        { label: "Mail", value: "2% · 220 MB" },
+        { label: "Terminal", value: "1% · 95 MB" },
+        { label: "Notes", value: "1% · 88 MB" },
       ],
+    },
+    // From apps/dictation/plugin/src/lib.rs.
+    dictation: {
+      title: "Dictation",
+      keys: {
+        hints: [
+          { label: "Hold to talk", hotkey_id: "h2" },
+          { label: "Start and stop", hotkey_id: "h1" },
+        ],
+        switch_id: "review",
+      },
+      rows: [],
     },
     "claude-usage": {
       title: "Claude usage",

@@ -41,6 +41,244 @@ interface ui {
     rows: list<widget-row>,
   }
 
+  /// A bar across a widget: `label` and `value` above it, `note` under it.
+  /// The bar is split into `marks` equal segments, such as the hours of a
+  /// window or the days of a week, and filled to `fill` percent. `now`, in
+  /// percent, draws a line across it, such as the time gone in that window.
+  record gauge {
+    label: string,
+    value: string,
+    /// 0 to 100.
+    fill: u8,
+    /// 1 to 32 segments; 1 draws a plain bar.
+    marks: u8,
+    /// 0 to 100, or none for no line.
+    now: option<u8>,
+    /// May be empty.
+    note: string,
+  }
+
+  /// A widget with gauges above its rows.
+  record gauge-widget {
+    title: string,
+    gauges: list<gauge>,
+    rows: list<widget-row>,
+  }
+
+  /// A gauge with a graph of its recent values under the bar, like a CPU
+  /// meter that scrolls as new samples come in.
+  record graph {
+    gauge: gauge,
+    /// Up to 120 values, 0 to 100, oldest first. Send the last sample as
+    /// the gauge's fill too.
+    history: list<u8>,
+  }
+
+  /// A widget with graphs above its rows.
+  record graph-widget {
+    title: string,
+    graphs: list<graph>,
+    rows: list<widget-row>,
+  }
+
+  /// How a hop, or a whole route, is doing. The hub picks the colors.
+  enum tone {
+    ok,
+    /// Working on it, or working badly.
+    warn,
+    error,
+    /// Off, or not known.
+    idle,
+  }
+
+  enum route-icon {
+    computer,
+    server,
+    shield,
+    cloud,
+    home,
+  }
+
+  /// A place on a route, drawn as an icon with its name under it.
+  record route-stop {
+    icon: route-icon,
+    label: string,
+  }
+
+  /// The line between two stops, with a short value above it, like `38 ms`.
+  record route-hop {
+    tone: tone,
+    /// May be empty.
+    value: string,
+  }
+
+  /// A path from one place to the next, such as this computer, a VPN server
+  /// and the service behind it, that shows where it breaks.
+  record route {
+    /// 2 to 4 stops.
+    stops: list<route-stop>,
+    /// The lines between them: one fewer than the stops.
+    hops: list<route-hop>,
+    /// The state of the whole route. It colors `note` and, while the app
+    /// itself runs well, the dot next to the app's name.
+    tone: tone,
+    /// The state in words, such as `Connected 2h 05m`. On the app's Home
+    /// card it replaces the tile's status text.
+    note: string,
+    /// A quieter fact next to the note. May be empty.
+    detail: string,
+    /// The id of the tile's switch that turns the route on and off. The hub
+    /// shows it at the top of the app's card.
+    switch-id: option<string>,
+  }
+
+  /// A widget with a route above its rows. The app's Home card shows only
+  /// the route; its drawer shows the rows too.
+  record route-widget {
+    title: string,
+    route: route,
+    rows: list<widget-row>,
+  }
+
+  /// A number at the top of a summary, like `CPU` and `23%`. `tone` colors
+  /// the value: `ok` and `idle` leave it plain.
+  record stat {
+    label: string,
+    value: string,
+    tone: tone,
+  }
+
+  /// One entry of a summary's list: `label`, then `value` and a quieter
+  /// `note`, over a thin bar filled to `fill` percent.
+  record summary-bar {
+    label: string,
+    value: string,
+    /// May be empty.
+    note: string,
+    /// 0 to 100.
+    fill: u8,
+  }
+
+  /// A few numbers, then the list behind them, such as the busiest apps.
+  record summary {
+    /// 1 to 4.
+    stats: list<stat>,
+    /// Above the bars, such as `Busiest apps, average CPU`. May be empty.
+    heading: string,
+    /// At most 8.
+    bars: list<summary-bar>,
+    /// The id of a button of the tile to show under the bars.
+    button-id: option<string>,
+  }
+
+  /// A widget with a short form for the app's Home card, which shows only
+  /// the summary, in place of the tile's status text. Its drawer shows the
+  /// graphs and rows instead.
+  record summary-widget {
+    title: string,
+    summary: summary,
+    graphs: list<graph>,
+    rows: list<widget-row>,
+  }
+
+  /// One step of a split: `share` is its percentage of the bar.
+  record split-part {
+    label: string,
+    value: string,
+    share: u8,
+  }
+
+  /// A total and the parts it is made of, drawn as one bar cut into blocks.
+  record split {
+    /// The total, such as `1.42 s`, and what it measures.
+    value: string,
+    note: string,
+    /// 2 to 6, in order. The shares add up to about 100.
+    parts: list<split-part>,
+  }
+
+  /// A widget with a split above its rows. The app's Home card shows only
+  /// the split; its drawer shows the rows too.
+  record split-widget {
+    title: string,
+    split: split,
+    rows: list<widget-row>,
+  }
+
+  /// One line of a day: a block of it, such as a city's work hours. Both
+  /// ends are minutes after midnight on this device, 0 to 1440. A block
+  /// whose `end` comes before its `start` runs past midnight, and is drawn
+  /// at both ends of the line. With both the same there is no block.
+  record day-track {
+    label: string,
+    value: string,
+    start: u16,
+    end: u16,
+  }
+
+  /// This device's day, midnight to midnight, one line per track.
+  record day {
+    /// Where the line for now goes, in minutes after midnight.
+    now: u16,
+    /// 1 to 16.
+    tracks: list<day-track>,
+    /// What the blocks stand for, shown in the drawer. May be empty.
+    note: string,
+  }
+
+  /// A widget with a day above its rows. The app's Home card shows only the
+  /// day; its drawer shows the rows too.
+  record day-widget {
+    title: string,
+    day: day,
+    rows: list<widget-row>,
+  }
+
+  /// One of this plugin's shortcuts and what it does. The hub draws the
+  /// chord bound now, also after the user changed it.
+  record key-hint {
+    label: string,
+    /// The id given to `hotkey.bind`.
+    hotkey-id: string,
+  }
+
+  /// A widget that shows how to start the app. The app's Home card shows
+  /// the keys and the switch in place of the tile's status text; its drawer
+  /// shows the rows too.
+  record keys-widget {
+    title: string,
+    /// 1 to 4.
+    keys: list<key-hint>,
+    /// The id of a switch of the tile to show under the keys.
+    switch-id: option<string>,
+    rows: list<widget-row>,
+  }
+
+  /// A value from 0 to 100 the user drags, such as a volume. Moving it
+  /// delivers `ui(choice(..))`, many times during a drag, with the slider's
+  /// id as `panel` and the new value as `index`. (A `ui-event` case of its
+  /// own would stop plugins built before it.)
+  record slider {
+    /// Unique in the widget. Panel ids are `p` and a number: pick another.
+    id: string,
+    label: string,
+    value: u8,
+    /// A line under it, for what is wrong with it. May be empty.
+    note: string,
+  }
+
+  /// A widget with sliders above its rows.
+  record slider-widget {
+    title: string,
+    /// 1 to 16.
+    sliders: list<slider>,
+    /// The id of the tile's switch that starts and stops playing. The hub
+    /// draws it as a round play button next to the sliders, in place of the
+    /// switch and the status text on the app's Home card.
+    play-id: option<string>,
+    rows: list<widget-row>,
+  }
+
   enum panel-kind {
     /// Text near the bottom of the screen, like live dictation.
     caption,
@@ -48,7 +286,12 @@ interface ui {
     choice-list,
     /// A short message that hides itself, after 4 s unless `timeout-ms`.
     toast,
-    /// Editable text to accept or cancel. Delivers `ui(review(..))`.
+    /// Editable text to accept or cancel. Delivers `ui(review(..))`. With
+    /// `choices`, each is a button under the text, such as a rewrite to run
+    /// on it. Pressing one closes the panel and delivers `ui(review(..))`
+    /// with `accepted` false and the text as it was left, then
+    /// `ui(choice(..))` with this panel's id and the button's index.
+    /// ctrl+enter presses the last button.
     review,
   }
 
@@ -57,7 +300,8 @@ interface ui {
     title: string,
     /// The caption, the toast, or the text to review.
     text: string,
-    /// The entries of a choice list; empty for the other kinds.
+    /// The entries of a choice list, or the buttons of a review; empty for
+    /// the other kinds.
     choices: list<string>,
     /// Hide after this many milliseconds.
     timeout-ms: option<u32>,
@@ -68,6 +312,25 @@ interface ui {
   clear-tile: func() -> result<_, call-error>;
   /// Sets or replaces this plugin's widget. At most 16 rows.
   set-widget: func(widget: widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with gauges. At most 8 gauges
+  /// and 16 rows.
+  set-gauge-widget: func(widget: gauge-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with graphs. At most 8 graphs
+  /// and 16 rows.
+  set-graph-widget: func(widget: graph-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a route. At most 16 rows.
+  set-route-widget: func(widget: route-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a summary. At most 8 graphs
+  /// and 16 rows.
+  set-summary-widget: func(widget: summary-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a split.
+  set-split-widget: func(widget: split-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with a day.
+  set-day-widget: func(widget: day-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with its shortcuts.
+  set-keys-widget: func(widget: keys-widget) -> result<_, call-error>;
+  /// Sets or replaces this plugin's widget with sliders.
+  set-slider-widget: func(widget: slider-widget) -> result<_, call-error>;
   clear-widget: func() -> result<_, call-error>;
   /// Shows a panel and returns its id. Panels never take focus from the
   /// app in front. Showing a kind this plugin already shows replaces that

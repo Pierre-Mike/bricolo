@@ -116,16 +116,6 @@ pub fn switch_on(value: Option<&str>, default: bool) -> bool {
     }
 }
 
-/// The tile's status line.
-pub fn tile_status(s: &Settings) -> String {
-    let hold = if s.hold.is_some() {
-        "Hold Fn to talk, or "
-    } else {
-        ""
-    };
-    format!("{hold}{} to start and stop", s.chord)
-}
-
 /// Whether the speech server's `/health` JSON says its model streams, so
 /// re-reading the take while it records is cheap enough to show live.
 pub fn streams(health: &str) -> bool {
@@ -522,12 +512,14 @@ impl Dictation {
         ]
     }
 
-    /// The caption's top line while recording: how to stop.
+    /// The caption's top line while recording: how to stop. It names no
+    /// chord: the user can change both in the hub, which the plugin is not
+    /// told.
     fn recording_hint(&self) -> String {
         if self.by_hold {
-            "Recording · let go of Fn to stop".into()
+            "Recording · let go to stop".into()
         } else {
-            format!("Recording · {} to stop", self.settings.chord)
+            "Recording · press the shortcut again to stop".into()
         }
     }
 
@@ -1081,16 +1073,12 @@ mod tests {
         let s = Settings::from_json(r#"{"hold": "", "max_secs": 30, "chord": "cmd+d"}"#);
         assert_eq!(s.hold, None);
         assert_eq!(s.max_secs, 30);
-        assert_eq!(tile_status(&s), "cmd+d to start and stop");
+        assert_eq!(s.chord, "cmd+d");
         let s = Settings::from_json(r#"{"start_sound": "", "prime_mic": false}"#);
         assert_eq!(s.start_sound, None);
         assert!(!s.prime_mic);
         let s = Settings::from_json(r#"{"start_sound": "/s/Pop.aiff"}"#);
         assert_eq!(s.start_sound.as_deref(), Some("/s/Pop.aiff"));
-        assert_eq!(
-            tile_status(&Settings::default()),
-            "Hold Fn to talk, or ctrl+alt+shift+d to start and stop"
-        );
     }
 
     #[test]
@@ -1142,7 +1130,7 @@ mod tests {
             m.handle(Input::Toggle),
             [
                 Action::Caption {
-                    title: "Recording · ctrl+alt+shift+d to stop".into(),
+                    title: "Recording · press the shortcut again to stop".into(),
                     text: "Listening…".into()
                 },
                 Action::StartRecording { max_secs: 125 },
@@ -1238,7 +1226,7 @@ mod tests {
             [
                 Action::StartHoldTimer { ms: 300 },
                 Action::Caption {
-                    title: "Recording · let go of Fn to stop".into(),
+                    title: "Recording · let go to stop".into(),
                     text: "Listening…".into()
                 },
                 Action::StartRecording { max_secs: 125 },
@@ -1473,7 +1461,7 @@ mod tests {
             m.handle(Input::Heard(Some(" Hello there ".into()))),
             [
                 Action::Caption {
-                    title: "Recording · let go of Fn to stop".into(),
+                    title: "Recording · let go to stop".into(),
                     text: "Hello there".into()
                 },
                 Action::StartLiveTimer { ms: 600 },

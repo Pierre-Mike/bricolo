@@ -15,4 +15,3 @@ wasm = "target/wasm32-wasip2/release/brown_noise.wasm"
 # [plugins.brown-noise]. A `sounds` folder outside the grant above is denied.
 [settings]
 sounds = "~/.config/bricolo/sounds/noise"
-step = 10

@@ -223,10 +223,13 @@ async fn draw_speed() {
     let dir = s.latency_dir();
     let names = disk::list(dir.clone()).await.unwrap_or_default();
     let Some(name) = speed::latest_log(&names).map(String::from) else {
-        set_speed(vec![
-            ("Turns".into(), "no latency log".into()),
-            ("Turn it on".into(), "LATENCY_LOG=1".into()),
-        ]);
+        set_speed(
+            None,
+            vec![
+                ("Turns".into(), "no latency log".into()),
+                ("Turn it on".into(), "LATENCY_LOG=1".into()),
+            ],
+        );
         return;
     };
     let body = match disk::read(format!("{dir}/{name}")).await {
@@ -245,18 +248,40 @@ async fn draw_speed() {
         *last = seen;
     }
     let day = speed::log_day(&name).unwrap_or_default();
-    set_speed(speed::rows(&speed::parse_turns(&body), s.speed_turns, day));
+    let turns = speed::parse_turns(&body);
+    set_speed(
+        speed::split(&turns, s.speed_turns),
+        speed::rows(&turns, s.speed_turns, day),
+    );
 }
 
-fn set_speed(rows: Vec<(String, String)>) {
-    let widget = ui::Widget {
-        title: "Voice agent speed".into(),
-        rows: rows
-            .into_iter()
-            .map(|(label, value)| ui::WidgetRow { label, value })
-            .collect(),
+fn set_speed(split: Option<speed::Split>, rows: Vec<(String, String)>) {
+    let title = "Voice agent speed".to_string();
+    let rows = rows
+        .into_iter()
+        .map(|(label, value)| ui::WidgetRow { label, value })
+        .collect();
+    let drawn = match split {
+        Some(split) => ui::set_split_widget(&ui::SplitWidget {
+            title,
+            split: ui::Split {
+                value: split.total,
+                note: "to start replying".into(),
+                parts: split
+                    .parts
+                    .into_iter()
+                    .map(|(label, value, share)| ui::SplitPart {
+                        label,
+                        value,
+                        share,
+                    })
+                    .collect(),
+            },
+            rows,
+        }),
+        None => ui::set_widget(&ui::Widget { title, rows }),
     };
-    if let Err(e) = ui::set_widget(&widget) {
+    if let Err(e) = drawn {
         warn(&format!("cannot set the speed widget: {e:?}"));
     }
 }

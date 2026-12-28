@@ -10,7 +10,8 @@
 //! - `http:<url>` sends a GET;
 //! - `tile:<title>` sets a tile with the switch `armed` and the button
 //!   `ping`, `clear-tile`; `widget:<value>` sets a widget with one row,
-//!   `route:<note>` one with a route, `clear-widget`;
+//!   `route:<note>` one with a route, `faces` one of each other kind in
+//!   turn, ending with a slider `volume`, `clear-widget`;
 //! - `close:<id>` and `minimize:<id>` close or minimize a window;
 //!   `quit:<app>` and `hide-app:<app>` quit or hide an app;
 //! - `caption:<text>`, `toast:<text>`, `review:<text>`, `choices:<a,b>`
@@ -40,7 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bricolo::stdlib::{
     app, audio, camera, clipboard, files, hotkey, http, mic, mouse, notify, screen, secrets,
-    selection, shell, speech, system, tts, ui, window,
+    selection, shell, speech, system, tts, types, ui, window,
 };
 
 /// The recording `mic-start` started.
@@ -85,6 +86,80 @@ fn tile(title: &str) -> ui::Tile {
             label: "Ping".into(),
         }],
     }
+}
+
+/// Sets a summary, a split, a day, a keys and a slider widget, each
+/// replacing the one before.
+fn faces() -> Result<(), types::CallError> {
+    let title = || "Caps".to_string();
+    ui::set_summary_widget(&ui::SummaryWidget {
+        title: title(),
+        summary: ui::Summary {
+            stats: vec![ui::Stat {
+                label: "CPU".into(),
+                value: "95%".into(),
+                tone: ui::Tone::Warn,
+            }],
+            heading: "Busiest".into(),
+            bars: vec![ui::SummaryBar {
+                label: "Xcode".into(),
+                value: "31%".into(),
+                note: "2.8 GB".into(),
+                fill: 31,
+            }],
+            button_id: Some("ping".into()),
+        },
+        graphs: vec![],
+        rows: vec![],
+    })?;
+    let part = |label: &str, share| ui::SplitPart {
+        label: label.into(),
+        value: format!("{share}"),
+        share,
+    };
+    ui::set_split_widget(&ui::SplitWidget {
+        title: title(),
+        split: ui::Split {
+            value: "1.42 s".into(),
+            note: "to reply".into(),
+            parts: vec![part("Listen", 40), part("Reply", 60)],
+        },
+        rows: vec![],
+    })?;
+    ui::set_day_widget(&ui::DayWidget {
+        title: title(),
+        day: ui::Day {
+            now: 732,
+            tracks: vec![ui::DayTrack {
+                label: "Tokyo".into(),
+                value: "05:12".into(),
+                start: 960,
+                end: 0,
+            }],
+            note: String::new(),
+        },
+        rows: vec![],
+    })?;
+    ui::set_keys_widget(&ui::KeysWidget {
+        title: title(),
+        keys: vec![ui::KeyHint {
+            label: "Start".into(),
+            hotkey_id: "h1".into(),
+        }],
+        switch_id: Some("armed".into()),
+        rows: vec![],
+    })?;
+    ui::set_slider_widget(&ui::SliderWidget {
+        title: title(),
+        sliders: vec![ui::Slider {
+            id: "volume".into(),
+            label: "Volume".into(),
+            value: 40,
+            note: String::new(),
+        }],
+        play_id: Some("armed".into()),
+        rows: vec![],
+    })
 }
 
 /// `caption:`, `toast:`, `review:` and `choices:` commands.
@@ -269,6 +344,8 @@ impl Guest for Caps {
                         rows: vec![],
                     };
                     format!("route: {:?}", ui::set_route_widget(&widget))
+                } else if other == "faces" {
+                    format!("faces: {:?}", faces())
                 } else if let Some(command) = ui_panel(other) {
                     command
                 } else if let Some(id) = other.strip_prefix("hide:") {

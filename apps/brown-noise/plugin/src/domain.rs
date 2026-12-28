@@ -12,14 +12,14 @@ pub const COLORS: &[(&str, &str)] = &[
 
 pub const DEFAULT_COLOR: &str = "brown";
 pub const DEFAULT_VOLUME: u8 = 40;
+/// The volume slider's id.
+pub const VOLUME: &str = "volume";
 
 /// The settings from `init`, with defaults for missing keys.
 #[derive(Debug, PartialEq)]
 pub struct Settings {
     /// The folder holding noise_<color>.wav.
     pub sounds: String,
-    /// How much a volume button changes the volume.
-    pub step: u8,
 }
 
 impl Settings {
@@ -31,11 +31,7 @@ impl Settings {
             .unwrap_or("~/.config/bricolo/sounds/noise")
             .trim_end_matches('/')
             .to_string();
-        let step = c["step"]
-            .as_u64()
-            .map(|s| s.clamp(1, 100) as u8)
-            .unwrap_or(10);
-        Settings { sounds, step }
+        Settings { sounds }
     }
 }
 
@@ -59,13 +55,12 @@ pub fn volume(kept: Option<&str>) -> u8 {
         .map_or(DEFAULT_VOLUME, |v| v.clamp(0, 100) as u8)
 }
 
-/// The volume after pressing "up" or "down", kept between 0 and 100.
-pub fn stepped(volume: u8, up: bool, step: u8) -> u8 {
-    if up {
-        volume.saturating_add(step).min(100)
-    } else {
-        volume.saturating_sub(step)
-    }
+/// The volume a slider's move asks for; none when the slider was not ours
+/// to move.
+pub fn dragged(id: &str, value: Option<u32>) -> Option<u8> {
+    (id == VOLUME)
+        .then_some(value?)
+        .map(|v| u8::try_from(v.min(100)).unwrap_or(100))
 }
 
 /// The file that plays color `id`.
@@ -79,18 +74,16 @@ pub fn status(playing: bool, color: &str, volume: u8) -> String {
     format!("{state} · {} · {volume}%", label_of(color))
 }
 
-/// The tile's buttons as (id, label): the volume pair, then one per color
-/// with a dot before the current one.
+/// The tile's buttons as (id, label), one per color, with a dot before the
+/// current one.
 pub fn buttons(color: &str) -> Vec<(String, String)> {
-    let mut out = vec![
-        ("down".to_string(), "Volume −".to_string()),
-        ("up".to_string(), "Volume +".to_string()),
-    ];
-    for (id, label) in COLORS {
-        let dot = if *id == color { "● " } else { "" };
-        out.push((id.to_string(), format!("{dot}{label}")));
-    }
-    out
+    COLORS
+        .iter()
+        .map(|(id, label)| {
+            let dot = if *id == color { "● " } else { "" };
+            (id.to_string(), format!("{dot}{label}"))
+        })
+        .collect()
 }
 
 /// The "playing" value kept in kv.
@@ -120,12 +113,11 @@ mod tests {
     }
 
     #[test]
-    fn steps_the_volume_within_bounds() {
-        assert_eq!(stepped(40, true, 10), 50);
-        assert_eq!(stepped(40, false, 10), 30);
-        assert_eq!(stepped(95, true, 10), 100);
-        assert_eq!(stepped(5, false, 10), 0);
-        assert_eq!(stepped(250, true, 10), 100);
+    fn a_drag_sets_the_volume_within_bounds() {
+        assert_eq!(dragged("volume", Some(55)), Some(55));
+        assert_eq!(dragged("volume", Some(900)), Some(100));
+        assert_eq!(dragged("volume", None), None);
+        assert_eq!(dragged("p3", Some(1)), None);
     }
 
     #[test]
@@ -138,11 +130,9 @@ mod tests {
     #[test]
     fn marks_the_current_color() {
         let b = buttons("white");
-        assert_eq!(b.len(), 7);
-        assert_eq!(b[0], ("down".into(), "Volume −".into()));
-        assert_eq!(b[1], ("up".into(), "Volume +".into()));
-        assert_eq!(b[2].1, "Brown");
-        assert_eq!(b[4], ("white".into(), "● White".into()));
+        assert_eq!(b.len(), 5);
+        assert_eq!(b[0].1, "Brown");
+        assert_eq!(b[2], ("white".into(), "● White".into()));
     }
 
     #[test]
@@ -155,11 +145,8 @@ mod tests {
     fn settings_fall_back_to_defaults() {
         let d = Settings::from_json("{}");
         assert_eq!(d.sounds, "~/.config/bricolo/sounds/noise");
-        assert_eq!(d.step, 10);
         assert_eq!(Settings::from_json("junk"), d);
-        let s = Settings::from_json(r#"{"sounds":"/tmp/n/","step":5}"#);
+        let s = Settings::from_json(r#"{"sounds":"/tmp/n/"}"#);
         assert_eq!(s.sounds, "/tmp/n");
-        assert_eq!(s.step, 5);
-        assert_eq!(Settings::from_json(r#"{"step":0}"#).step, 1);
     }
 }

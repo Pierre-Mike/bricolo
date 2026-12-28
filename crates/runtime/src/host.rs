@@ -34,7 +34,8 @@ use bricolo_providers::mouse::{self as pm, MouseButton, Point};
 use bricolo_providers::shell::Output;
 use bricolo_providers::tts::TtsStatus;
 use bricolo_providers::ui::{
-    Button, Gauge, Panel, PanelKind, Route, RouteHop, RouteIcon, RouteStop, Switch, Tile, Tone,
+    Button, Day, DayTrack, Gauge, KeyHint, Keys, Panel, PanelKind, Route, RouteHop, RouteIcon,
+    RouteStop, Slider, Split, SplitPart, Stat, Summary, SummaryBar, Switch, Tile, Tone,
     UiEvent as ProviderUiEvent, Widget, WidgetRow,
 };
 use bricolo_providers::window::{Rect, Screen, WindowInfo};
@@ -134,8 +135,12 @@ impl From<ProviderUiEvent> for types::UiEvent {
         match e {
             ProviderUiEvent::Switch { id, on } => Self::Switch(types::SwitchToggled { id, on }),
             ProviderUiEvent::Button { id } => Self::Button(id),
-            // Only a script's widget has sliders (`Widget::sliders`).
-            ProviderUiEvent::Slider { .. } => unreachable!("a plugin has no sliders"),
+            // `ui-event` cannot grow a case without stopping plugins built
+            // before it, so a slider arrives as a choice (see wit/ui.wit).
+            ProviderUiEvent::Slider { id, value, .. } => Self::Choice(types::ChoicePicked {
+                panel: id,
+                index: Some(value.into()),
+            }),
             ProviderUiEvent::Choice { panel, index } => {
                 Self::Choice(types::ChoicePicked { panel, index })
             }
@@ -635,10 +640,8 @@ impl From<ui::Widget> for Widget {
     fn from(w: ui::Widget) -> Self {
         Self {
             title: w.title,
-            gauges: Vec::new(),
-            sliders: Vec::new(),
-            route: None,
             rows: widget_rows(w.rows),
+            ..Self::default()
         }
     }
 }
@@ -648,9 +651,8 @@ impl From<ui::GaugeWidget> for Widget {
         Self {
             title: w.title,
             gauges: w.gauges.into_iter().map(|g| gauge(g, Vec::new())).collect(),
-            sliders: Vec::new(),
-            route: None,
             rows: widget_rows(w.rows),
+            ..Self::default()
         }
     }
 }
@@ -659,14 +661,9 @@ impl From<ui::GraphWidget> for Widget {
     fn from(w: ui::GraphWidget) -> Self {
         Self {
             title: w.title,
-            gauges: w
-                .graphs
-                .into_iter()
-                .map(|g| gauge(g.gauge, g.history))
-                .collect(),
-            sliders: Vec::new(),
-            route: None,
+            gauges: graphs(w.graphs),
             rows: widget_rows(w.rows),
+            ..Self::default()
         }
     }
 }
@@ -680,6 +677,140 @@ impl From<ui::RouteWidget> for Widget {
             ..Self::default()
         }
     }
+}
+
+impl From<ui::SummaryWidget> for Widget {
+    fn from(w: ui::SummaryWidget) -> Self {
+        let s = w.summary;
+        Self {
+            title: w.title,
+            summary: Some(Summary {
+                stats: s
+                    .stats
+                    .into_iter()
+                    .map(|s| Stat {
+                        label: s.label,
+                        value: s.value,
+                        tone: s.tone.into(),
+                    })
+                    .collect(),
+                heading: s.heading,
+                bars: s
+                    .bars
+                    .into_iter()
+                    .map(|b| SummaryBar {
+                        label: b.label,
+                        value: b.value,
+                        note: b.note,
+                        fill: b.fill,
+                    })
+                    .collect(),
+                button_id: s.button_id,
+            }),
+            gauges: graphs(w.graphs),
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ui::SplitWidget> for Widget {
+    fn from(w: ui::SplitWidget) -> Self {
+        Self {
+            title: w.title,
+            split: Some(Split {
+                value: w.split.value,
+                note: w.split.note,
+                parts: w
+                    .split
+                    .parts
+                    .into_iter()
+                    .map(|p| SplitPart {
+                        label: p.label,
+                        value: p.value,
+                        share: p.share,
+                    })
+                    .collect(),
+            }),
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ui::DayWidget> for Widget {
+    fn from(w: ui::DayWidget) -> Self {
+        Self {
+            title: w.title,
+            day: Some(Day {
+                now: w.day.now,
+                note: w.day.note,
+                tracks: w
+                    .day
+                    .tracks
+                    .into_iter()
+                    .map(|t| DayTrack {
+                        label: t.label,
+                        value: t.value,
+                        start: t.start,
+                        end: t.end,
+                    })
+                    .collect(),
+            }),
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ui::KeysWidget> for Widget {
+    fn from(w: ui::KeysWidget) -> Self {
+        Self {
+            title: w.title,
+            keys: Some(Keys {
+                hints: w
+                    .keys
+                    .into_iter()
+                    .map(|k| KeyHint {
+                        label: k.label,
+                        hotkey_id: k.hotkey_id,
+                    })
+                    .collect(),
+                switch_id: w.switch_id,
+            }),
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ui::SliderWidget> for Widget {
+    fn from(w: ui::SliderWidget) -> Self {
+        Self {
+            title: w.title,
+            sliders: w
+                .sliders
+                .into_iter()
+                .map(|s| Slider {
+                    id: s.id,
+                    label: s.label,
+                    value: s.value,
+                    muted: None,
+                    note: s.note,
+                })
+                .collect(),
+            play_id: w.play_id,
+            rows: widget_rows(w.rows),
+            ..Self::default()
+        }
+    }
+}
+
+fn graphs(graphs: Vec<ui::Graph>) -> Vec<Gauge> {
+    graphs
+        .into_iter()
+        .map(|g| gauge(g.gauge, g.history))
+        .collect()
 }
 
 impl From<ui::Route> for Route {
@@ -777,6 +908,26 @@ impl ui::Host for HostState {
     }
 
     fn set_route_widget(&mut self, widget: ui::RouteWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_summary_widget(&mut self, widget: ui::SummaryWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_split_widget(&mut self, widget: ui::SplitWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_day_widget(&mut self, widget: ui::DayWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_keys_widget(&mut self, widget: ui::KeysWidget) -> Result<(), CallError> {
+        Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
+    }
+
+    fn set_slider_widget(&mut self, widget: ui::SliderWidget) -> Result<(), CallError> {
         Ok(self.providers.ui.set_widget(&self.caller, widget.into())?)
     }
 
