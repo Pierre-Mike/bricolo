@@ -265,7 +265,7 @@ Rejected:
 
 - At install, the node shows the capabilities in `plugin.toml`. You approve them all or cancel. The result goes to `permissions.toml`.
 - If an update asks for a new capability, the plugin stays off until you approve it.
-- `disk` grants name a path (`disk:~/Notes`, `disk:read:~/Documents`).
+- `disk` grants name a path (`disk:~/Notes`, `disk:read:~/Documents`). A call is checked after its symlinks are followed, and a path through a link that does not resolve (its target is missing) is denied, since a write would create the target wherever it is.
 - While a plugin uses the microphone, camera or screen, the hub and menu bar show a dot with its name.
 - Each peer in `peers.toml` lists what it may call: `phone = { key = "…", allow = ["tts", "speech"] }`.
 - The node ships as a signed `.app` bundle started by a LaunchAgent, so macOS keeps its microphone, Accessibility and Input Monitoring grants. Development builds use one stable local signing identity.
@@ -379,6 +379,8 @@ Calls take no deadline argument yet. The router gives each target `timeout_secs`
 ### Budgets
 
 `node.toml` sets `[runtime] event_budget_ms` (default 500) and `init_budget_ms` (default 2000). The spike used 100 ms. Under heavy parallel test load, a trivial event overran 100 ms of wall time and triggered a restart, so the default is now 500 ms.
+
+`[runtime] memory_mb` (default 256, the same as a script's limit) caps the memory one plugin holds, summed over every linear memory of its component (`MemoryCap` in `crates/runtime/src/host.rs`, a Wasmtime `ResourceLimiter`). A request past the cap is refused; a Rust guest then aborts, so the node reads the refusal from the store and reports `ran past its N MiB memory limit`. It counts as a failure like any trap: restart once, then off. A table may hold up to about a million elements.
 
 ### Files
 
@@ -769,7 +771,7 @@ Installing:
 
 - `bricolo install` takes a source: a built plugin folder (as before), a `.lua` file, a folder of scripts, a bundle file, or `github:owner/repo[@tag]`. `Source` in `crates/runtime/src/source.rs` parses it; `install::resolve` turns it into packages, each a checked plugin `Plan` or a `ScriptPlan`.
 - The release convention is one bundle per app: `<name>.rhplugin.tar.gz` (the installed `plugin.toml`, without its `wasm` key, and `plugin.wasm`) or `<name>.rhscripts.tar.gz` (`.lua` files; those at the root run). `bricolo pack` writes them. We picked bundles over two bare assets because one release can then carry several apps, and scripts need more than one file. A release with bare `plugin.toml` and `plugin.wasm` assets, as Decision 7 first described, still installs as one plugin.
-- Bundles are gzip-compressed tar (the `tar` crate without default features, and `flate2` with its pure Rust backend). `pack` sorts names and zeroes mtimes, so the same files give the same bytes. `unpack` refuses links, absolute paths, `..`, repeated paths, and more than 64 MiB in total.
+- Bundles are gzip-compressed tar (the `tar` crate without default features, and `flate2` with its pure Rust backend). `pack` sorts names and zeroes mtimes, so the same files give the same bytes. `pack` and `unpack` refuse paths that could leave the folder a bundle is unpacked into on any system (`bundle::safe_path`): absolute paths, `..`, `:` and `\`, control characters, Windows device names such as `nul.lua`, and parts ending in a dot or a space. `unpack` also refuses links, repeated paths, and more than 64 MiB in total.
 - The GitHub client (`github.rs`) uses ureq with rustls and ring, the same setup as the `http` capability, so there is still no OpenSSL. It reads `releases/latest` or `releases/tags/<tag>` and downloads each asset through its API `url` with `Accept: application/octet-stream`, which works for private repositories. `GITHUB_TOKEN` goes only to URLs under the API base; ureq drops the header when GitHub redirects the download to its storage host. `BRICOLO_GITHUB_API` replaces the API base, for tests.
 - Tag pinning: `github:owner/repo` resolves to the latest release, and the lock records `github:owner/repo@<tag>`. Plugins keep `version` from `plugin.toml`; script bundles use the tag, or `local`.
 
@@ -782,11 +784,12 @@ Updates:
 
 - `bricolo update` compares the locked tag with the latest release. Tags compare as dotted numbers after an optional `v`; other tags count as newer when they differ. Path sources are skipped.
 - For a plugin it prints the capabilities added and removed. When the new version asks for something not granted, it asks (or takes `-y`). Without approval it still writes the new files and lock entry but leaves `permissions.toml` alone, so the node refuses to start the new version: it stays off, as Decision 5 asks. A running node keeps the old version, because a reload whose checks fail keeps the old one (Decision 6). `bricolo update <name> -y` later grants what the installed version asks for.
-- Script bundles update without a capability question; `bricolo update` prints the scripts warning and the changed files.
+- Script bundles have no capabilities to ask about, and they run outside the sandbox, so `bricolo update` prints the scripts warning and the changed files, then asks before it writes them (or takes `-y`). Without a yes the installed version stays.
+- An entry is only ever replaced by a package of its own kind. If the newer release holds a script bundle under an installed plugin's name (or the other way round), `bricolo update` refuses it; `--from-lock` picks by kind the same way. A plugin can therefore never turn into unsandboxed Lua through an update.
 
 Scripts:
 
-- Scripts installed with `bricolo install` are copied into `scripts/`, replacing files with the same path; files that an earlier version of the same bundle installed and the new one lacks are removed. `bricolo install` prints a warning that scripts run with full access and asks unless `-y`. `bricolo uninstall <name>` removes a bundle's files.
+- Scripts installed with `bricolo install` are copied into `scripts/`, replacing files with the same path; files that an earlier version of the same bundle installed and the new one lacks are removed. A bundle that holds a file another installed bundle wrote (`files` in the lock, compared without case) is refused, so no bundle replaces or later removes another's file; uninstall the other bundle first. `bricolo install` prints a warning that scripts run with full access and asks unless `-y`. `bricolo uninstall <name>` removes a bundle's files.
 - `bricolo check <file>.lua` compiles the script with a plain Lua state (`bricolo_lua::check_syntax`). It catches syntax errors only.
 
 Templates:

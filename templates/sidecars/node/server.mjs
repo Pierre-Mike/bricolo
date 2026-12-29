@@ -37,7 +37,35 @@ function reply(res, status, body, type = "text/plain; charset=utf-8") {
   res.end(data);
 }
 
+/**
+ * Why a request is not answered, or null. Any web page the user visits can
+ * send requests to 127.0.0.1, so the Host header must be this server's
+ * loopback address (a page that got here through DNS rebinding sends its own
+ * name), and a request the browser marks as coming from another site, with
+ * Origin or Sec-Fetch-Site, is refused. The node, curl and scripts send
+ * neither header.
+ */
+export function refused(headers, port) {
+  const names = ["127.0.0.1", "localhost", "[::1]"];
+  if (!names.map((n) => `${n}:${port}`).includes((headers.host ?? "").toLowerCase())) {
+    return "loopback only: the Host header is not this sidecar's address";
+  }
+  const origin = headers.origin;
+  if (origin !== undefined && !names.map((n) => `http://${n}:${port}`).includes(origin.toLowerCase())) {
+    return "cross-site request refused";
+  }
+  if (!["same-origin", "none"].includes((headers["sec-fetch-site"] ?? "none").toLowerCase())) {
+    return "cross-site request refused";
+  }
+  return null;
+}
+
 export function handler(req, res) {
+  const why = refused(req.headers, req.socket.localPort);
+  if (why) {
+    res.setHeader("Connection", "close"); // the body stays unread
+    return reply(res, 403, JSON.stringify({ error: why }), "application/json");
+  }
   if (req.method === "GET" && req.url === "/health") {
     return reply(res, 200, JSON.stringify({ ready }), "application/json");
   }

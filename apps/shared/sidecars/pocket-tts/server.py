@@ -260,6 +260,24 @@ def synth_to_file(text, voice):
     return path
 
 
+def refused(headers, port):
+    """Why a request is not answered, or None. Any web page the user visits
+    can send requests to 127.0.0.1, so the Host header must be this server's
+    loopback address (a page that got here through DNS rebinding sends its
+    own name), and a request the browser marks as coming from another site,
+    with Origin or Sec-Fetch-Site, is refused. The node, curl and scripts
+    send neither header."""
+    names = ("127.0.0.1", "localhost", "[::1]")
+    if (headers.get("Host") or "").lower() not in [f"{n}:{port}" for n in names]:
+        return "loopback only: the Host header is not this sidecar's address"
+    origin = headers.get("Origin")
+    if origin is not None and origin.lower() not in [f"http://{n}:{port}" for n in names]:
+        return "cross-site request refused"
+    if (headers.get("Sec-Fetch-Site") or "none").lower() not in ("same-origin", "none"):
+        return "cross-site request refused"
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     # Chunked transfer encoding is an HTTP/1.1 feature; the default 1.0 has no
     # way to say "more audio is coming" short of closing the socket.
@@ -292,6 +310,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def allowed(self):
+        why = refused(self.headers, self.server.server_address[1])
+        if why:
+            self.close_connection = True  # the body stays unread
+            self._json(403, {"error": why})
+        return not why
 
     def _param(self, name):
         """A query-string value from the request path, or ''."""
@@ -370,6 +395,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(500, f"__ERROR__ {e}")
 
     def do_GET(self):
+        if not self.allowed():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/health":
             self._reply(200 if _ready.is_set() else 503,
@@ -389,6 +416,8 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, "ok")
 
     def do_POST(self):
+        if not self.allowed():
+            return
         if self.path.split("?", 1)[0] != "/speak":
             self._reply(404, "no")
             return

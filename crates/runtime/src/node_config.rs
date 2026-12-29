@@ -87,6 +87,10 @@ pub struct RuntimeLimits {
     pub event_budget_ms: u64,
     #[serde(default = "default_init_budget")]
     pub init_budget_ms: u64,
+    /// The most memory one plugin may hold, in MiB, over all the memories
+    /// of its component.
+    #[serde(default = "default_memory")]
+    pub memory_mb: u64,
 }
 
 fn default_name() -> String {
@@ -98,12 +102,17 @@ fn default_event_budget() -> u64 {
 fn default_init_budget() -> u64 {
     2000
 }
+/// The same as a script's limit.
+fn default_memory() -> u64 {
+    256
+}
 
 impl Default for RuntimeLimits {
     fn default() -> Self {
         Self {
             event_budget_ms: default_event_budget(),
             init_budget_ms: default_init_budget(),
+            memory_mb: default_memory(),
         }
     }
 }

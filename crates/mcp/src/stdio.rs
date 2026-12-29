@@ -106,4 +106,33 @@ mod tests {
         assert_eq!(by_id(json!(2))["result"]["content"][0]["text"], "copied");
         assert_eq!(by_id(Value::Null)["error"]["code"], -32700);
     }
+
+    /// The local user's transport keeps every method, destructive or not.
+    #[tokio::test]
+    async fn runs_destructive_methods() {
+        let (s, fake) = server();
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_capability","arguments":{"capability":"clipboard","method":"set","args":{"text":"x"}}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"laptop_clipboard_set","arguments":{"text":"x"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            "\n",
+        );
+        let (out, mut read) = tokio::io::duplex(1 << 20);
+        serve(s, input.as_bytes(), out).await.unwrap();
+        let mut text = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut read, &mut text)
+            .await
+            .unwrap();
+        let answers: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let by_id = |id: u64| answers.iter().find(|a| a["id"] == id).unwrap();
+        assert_eq!(by_id(1)["result"]["content"][0]["text"], "done", "{text}");
+        assert_eq!(by_id(2)["result"]["content"][0]["text"], "done", "{text}");
+        assert!(by_id(3).to_string().contains("laptop_clipboard_set"));
+        assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    }
 }

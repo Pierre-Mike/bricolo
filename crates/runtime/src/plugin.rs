@@ -67,11 +67,22 @@ pub struct Live {
     bindings: Bindings,
     event_ticks: u64,
     budget_ms: u64,
+    memory_mb: u64,
 }
 
-fn describe(e: &wasmtime::Error, what: &str, budget_ms: u64) -> String {
+/// Why a call failed. A guest that is refused memory usually aborts, so
+/// the refusal is read from the store and not from the trap.
+fn describe(
+    store: &mut Store<HostState>,
+    e: &wasmtime::Error,
+    what: &str,
+    budget_ms: u64,
+    memory_mb: u64,
+) -> String {
+    let out_of_memory = store.data_mut().memory.take_refused();
     match e.downcast_ref::<Trap>() {
         Some(Trap::Interrupt) => format!("{what} ran past its {budget_ms} ms budget"),
+        _ if out_of_memory => format!("{what} ran past its {memory_mb} MiB memory limit: {e:#}"),
         _ => format!("trapped in {what}: {e:#}"),
     }
 }
@@ -91,16 +102,25 @@ impl Live {
             providers.clone(),
             &spec.data_dir,
             event_ticks,
+            spec.limits.memory_mb,
         );
+        let memory_mb = spec.limits.memory_mb;
         let mut store = Store::new(&engine.engine, state);
+        store.limiter(|state| &mut state.memory);
         let init_ms = spec.limits.init_budget_ms;
         store.set_epoch_deadline(ticks(init_ms));
-        let bindings = spec
-            .checked
-            .pre
-            .instantiate_async(&mut store)
-            .await
-            .map_err(|e| describe(&e, "instantiation", init_ms))?;
+        let bindings = match spec.checked.pre.instantiate_async(&mut store).await {
+            Ok(bindings) => bindings,
+            Err(e) => {
+                return Err(describe(
+                    &mut store,
+                    &e,
+                    "instantiation",
+                    init_ms,
+                    memory_mb,
+                ));
+            }
+        };
         // Host calls during init restart the event budget; init keeps its own.
         store.data_mut().budget_ticks = ticks(init_ms);
         let config = spec.config.clone();
@@ -115,30 +135,49 @@ impl Live {
                 bindings,
                 event_ticks,
                 budget_ms: spec.limits.event_budget_ms,
+                memory_mb,
             }),
             Ok(Err(msg)) => Err(format!("init returned an error: {msg}")),
-            Err(e) => Err(describe(&e, "init", init_ms)),
+            Err(e) => Err(describe(&mut store, &e, "init", init_ms, memory_mb)),
         }
     }
 
     pub async fn on_event(&mut self, event: Event) -> Result<(), String> {
         self.store.set_epoch_deadline(self.event_ticks);
         let bindings = &self.bindings;
-        self.store
+        let result = self
+            .store
             .run_concurrent(async |acc| bindings.call_on_event(acc, event).await)
             .await
-            .and_then(|r| r)
-            .map_err(|e| describe(&e, "on-event", self.budget_ms))
+            .and_then(|r| r);
+        result.map_err(|e| {
+            describe(
+                &mut self.store,
+                &e,
+                "on-event",
+                self.budget_ms,
+                self.memory_mb,
+            )
+        })
     }
 
     pub async fn dispose(&mut self) -> Result<(), String> {
         self.store.set_epoch_deadline(self.event_ticks);
         let bindings = &self.bindings;
-        self.store
+        let result = self
+            .store
             .run_concurrent(async |acc| bindings.call_dispose(acc).await)
             .await
-            .and_then(|r| r)
-            .map_err(|e| describe(&e, "dispose", self.budget_ms))
+            .and_then(|r| r);
+        result.map_err(|e| {
+            describe(
+                &mut self.store,
+                &e,
+                "dispose",
+                self.budget_ms,
+                self.memory_mb,
+            )
+        })
     }
 }
 

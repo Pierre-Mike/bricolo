@@ -306,6 +306,45 @@ async fn timeout_restarts_once_then_a_trap_turns_it_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_past_its_memory_limit_restarts_and_says_why() {
+    let node = Node::new();
+    node.install_probe(
+        "name = \"probe\"\nversion = \"0.1.0\"\nimports = [\"log\", \"disk\"]\npermissions = [\"disk:read:/tmp\"]\n",
+    );
+    std::fs::write(node.paths.node_toml(), "[runtime]\nmemory_mb = 32\n").unwrap();
+    let rt = node.start(false).await;
+    assert_eq!(count_logged(&rt, "probe", "init"), 1);
+
+    // Under the limit: the memory is granted and the plugin carries on.
+    rt.fire("probe", ProviderEvent::Hotkey("alloc:8".into()))
+        .unwrap();
+    until("the allocation", async || {
+        count_logged(&rt, "probe", "allocated 8 MiB") == 1
+    })
+    .await;
+    assert_eq!(rt.plugin_status("probe").await.unwrap().restarts, 0);
+
+    // Past it: the request is refused, the guest traps, the node restarts
+    // it with a fresh store and names the limit.
+    rt.fire("probe", ProviderEvent::Hotkey("alloc:64".into()))
+        .unwrap();
+    until("the restart", async || {
+        count_logged(&rt, "probe", "init") == 2
+    })
+    .await;
+    let status = rt.plugin_status("probe").await.unwrap();
+    assert_eq!(status.state, State::Running);
+    assert_eq!(status.restarts, 1);
+    let error = status.error.unwrap();
+    assert!(
+        error.contains("ran past its 32 MiB memory limit"),
+        "{error}"
+    );
+    assert_eq!(count_logged(&rt, "probe", "allocated 64 MiB"), 0);
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changed_plugin_reloads_and_a_bad_update_keeps_the_old_one() {
     let node = Node::new();
     node.install_hello();

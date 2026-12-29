@@ -60,14 +60,22 @@ fn normalize(path: &Path) -> Option<PathBuf> {
 }
 
 /// Follows symlinks for the part of `path` that exists, so a link inside a
-/// grant cannot point outside it.
-fn real(path: &Path) -> PathBuf {
+/// grant cannot point outside it. `None` if a part of `path` is a link that
+/// does not resolve (its target is missing, or it loops): a write would
+/// follow it and create the target, wherever that is.
+fn real(path: &Path) -> Option<PathBuf> {
     if let Ok(p) = path.canonicalize() {
-        return p;
+        return Some(p);
+    }
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return None;
     }
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => real(parent).join(name),
-        _ => path.to_path_buf(),
+        (Some(parent), Some(name)) => Some(real(parent)?.join(name)),
+        _ => Some(path.to_path_buf()),
     }
 }
 
@@ -82,10 +90,10 @@ pub fn authorize(
     let full = expand(path, home)
         .and_then(|p| normalize(&p))
         .ok_or(CallError::Denied)?;
-    let full = real(&full);
+    let full = real(&full).ok_or(CallError::Denied)?;
     let allowed = grants
         .iter()
-        .any(|g| (g.write || !write) && full.starts_with(real(&g.root)));
+        .any(|g| (g.write || !write) && real(&g.root).is_some_and(|root| full.starts_with(root)));
     if allowed {
         Ok(full)
     } else {
@@ -217,6 +225,56 @@ mod tests {
         let grants = [DiskGrant::parse("disk:~/notes", home).unwrap()];
         assert_eq!(
             authorize("~/notes/link", &grants, home, false),
+            Err(CallError::Denied)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_links_out_of_a_grant_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        // The targets do not exist, so the links cannot be resolved.
+        std::os::unix::fs::symlink(home.join("secret"), home.join("notes/link")).unwrap();
+        std::os::unix::fs::symlink(home.join("outside"), home.join("notes/dir")).unwrap();
+        std::os::unix::fs::symlink(home.join("notes/loop"), home.join("notes/loop")).unwrap();
+        let grants = vec![DiskGrant::parse("disk:~/notes", &home).unwrap()];
+        for path in [
+            "~/notes/link",
+            "~/notes/dir/a.txt",
+            "~/notes/dir/sub/a.txt",
+            "~/notes/loop",
+        ] {
+            for write in [false, true] {
+                assert_eq!(
+                    authorize(path, &grants, &home, write),
+                    Err(CallError::Denied),
+                    "{path}"
+                );
+            }
+        }
+        // A file that is only missing is still fine.
+        assert!(authorize("~/notes/new/a.txt", &grants, &home, true).is_ok());
+
+        let caller = Caller {
+            disk: grants,
+            ..Caller::new("p")
+        };
+        let link = home.join("notes/link").to_string_lossy().into_owned();
+        assert_eq!(
+            LocalDisk.write(&caller, link, b"x".to_vec()).await,
+            Err(CallError::Denied)
+        );
+        assert!(!home.join("secret").exists());
+
+        // A grant whose root is such a link covers nothing.
+        let grants = [DiskGrant {
+            root: home.join("notes/link"),
+            write: true,
+        }];
+        assert_eq!(
+            authorize("~/notes/link/a.txt", &grants, &home, true),
             Err(CallError::Denied)
         );
     }

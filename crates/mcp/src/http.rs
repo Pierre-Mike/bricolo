@@ -12,6 +12,12 @@
 //! request with an `Origin` header outside the allowed list is refused, so
 //! a web page in a browser on this machine cannot drive the gateway.
 //! There is no TLS: bind to loopback and let the tunnel terminate it.
+//!
+//! A leaked URL must not hand the machine over, so methods the catalog
+//! marks destructive are refused unless [`Access::destructive`] is set.
+//! [`Limits`] bounds what a client can hold open: the time to send its
+//! headers and its body, and the number of connections. Nothing times an
+//! answer, so an event stream stays open as long as its client does.
 
 use std::convert::Infallible;
 use std::io;
@@ -30,12 +36,13 @@ use hyper::header::{
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::Server;
+use crate::{Scope, Server};
 
 /// Largest request body the gateway reads.
 const MAX_BODY: usize = 4 << 20;
@@ -53,6 +60,31 @@ pub struct Access {
     /// `Origin` values allowed, like `https://claude.ai`. A request with
     /// no `Origin` header is fine; one with another origin is refused.
     pub origins: Vec<String>,
+    /// Whether destructive methods may be listed and run.
+    pub destructive: bool,
+}
+
+/// What one client may hold open.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// How long a client has to send a request's headers. It also closes
+    /// a kept-alive connection that sends no next request.
+    pub header_timeout: Duration,
+    /// How long a client has to send a request's body.
+    pub body_timeout: Duration,
+    /// Connections served at once, event streams included. Past it, new
+    /// ones wait in the listener's backlog.
+    pub max_connections: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            header_timeout: Duration::from_secs(10),
+            body_timeout: Duration::from_secs(30),
+            max_connections: 64,
+        }
+    }
 }
 
 /// A new random token: 32 bytes as hex.
@@ -83,20 +115,42 @@ pub fn load_or_create_token(path: &Path) -> io::Result<String> {
     Ok(token)
 }
 
-/// Serves `server` on `listener` until the task is dropped.
+/// Serves `server` on `listener` until the task is dropped, with the
+/// default [`Limits`].
 pub async fn serve(server: Arc<Server>, listener: TcpListener, access: Access) -> io::Result<()> {
+    serve_with(server, listener, access, Limits::default()).await
+}
+
+/// [`serve`] with other limits.
+pub async fn serve_with(
+    server: Arc<Server>,
+    listener: TcpListener,
+    access: Access,
+    limits: Limits,
+) -> io::Result<()> {
     let access = Arc::new(access);
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
+        // Take the slot first: at the cap, nothing is accepted until a
+        // connection ends.
+        let slot = slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
         let (stream, peer) = listener.accept().await?;
         let server = server.clone();
         let access = access.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let service = service_fn(move |req| {
                 let server = server.clone();
                 let access = access.clone();
-                async move { Ok::<_, Infallible>(route(&server, &access, req).await) }
+                async move { Ok::<_, Infallible>(route(&server, &access, limits, req).await) }
             });
             if let Err(e) = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits.header_timeout)
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
@@ -106,7 +160,12 @@ pub async fn serve(server: Arc<Server>, listener: TcpListener, access: Access) -
     }
 }
 
-async fn route(server: &Arc<Server>, access: &Access, req: Request<Incoming>) -> Response<Body> {
+async fn route(
+    server: &Arc<Server>,
+    access: &Access,
+    limits: Limits,
+    req: Request<Incoming>,
+) -> Response<Body> {
     let path = req.uri().path().trim_end_matches('/').to_string();
     if path == "/health" && req.method() == Method::GET {
         return text(StatusCode::OK, "ok");
@@ -144,7 +203,7 @@ async fn route(server: &Arc<Server>, access: &Access, req: Request<Incoming>) ->
     }
 
     match *req.method() {
-        Method::POST => post(server, req).await,
+        Method::POST => post(server, access, limits, req).await,
         Method::GET => {
             let wants_events = req
                 .headers()
@@ -166,10 +225,17 @@ async fn route(server: &Arc<Server>, access: &Access, req: Request<Incoming>) ->
     }
 }
 
-async fn post(server: &Server, req: Request<Incoming>) -> Response<Body> {
-    let bytes = match Limited::new(req.into_body(), MAX_BODY).collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return text(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
+async fn post(
+    server: &Server,
+    access: &Access,
+    limits: Limits,
+    req: Request<Incoming>,
+) -> Response<Body> {
+    let body = Limited::new(req.into_body(), MAX_BODY).collect();
+    let bytes = match tokio::time::timeout(limits.body_timeout, body).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) => return text(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
+        Err(_) => return text(StatusCode::REQUEST_TIMEOUT, "body too slow"),
     };
     let message: Value = match serde_json::from_slice(&bytes) {
         Ok(Value::Array(_)) => {
@@ -184,7 +250,10 @@ async fn post(server: &Server, req: Request<Incoming>) -> Response<Body> {
             );
         }
     };
-    match server.handle(message).await {
+    let scope = Scope {
+        destructive: access.destructive,
+    };
+    match server.handle_in(message, scope).await {
         Some(answer) => json_response(StatusCode::OK, &answer),
         None => empty(StatusCode::ACCEPTED),
     }
@@ -267,15 +336,60 @@ mod tests {
     const TOKEN: &str = "s3cret";
 
     async fn start() -> (SocketAddr, Arc<Server>) {
-        let (s, _) = server();
+        let (addr, s, _) = start_with(false, Limits::default()).await;
+        (addr, s)
+    }
+
+    async fn start_with(
+        destructive: bool,
+        limits: Limits,
+    ) -> (SocketAddr, Arc<Server>, Arc<crate::server::tests::Fake>) {
+        let (s, fake) = server();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let access = Access {
             token: TOKEN.into(),
             origins: vec!["https://claude.ai".into()],
+            destructive,
         };
-        tokio::spawn(serve(s.clone(), listener, access));
-        (addr, s)
+        tokio::spawn(serve_with(s.clone(), listener, access, limits));
+        (addr, s, fake)
+    }
+
+    /// Short timeouts, so a test of one does not wait for the defaults.
+    fn quick() -> Limits {
+        Limits {
+            header_timeout: Duration::from_millis(150),
+            body_timeout: Duration::from_millis(150),
+            max_connections: 64,
+        }
+    }
+
+    /// Opens the event stream and reads until its headers arrived.
+    async fn open_events(addr: SocketAddr) -> (TcpStream, String) {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /mcp HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nAuthorization: Bearer s3cret\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        let seen = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(seen.contains("text/event-stream"), "{seen}");
+        (stream, seen)
+    }
+
+    /// Reads the stream until `needle` shows up.
+    async fn read_until(stream: &mut TcpStream, seen: &mut String, needle: &str) {
+        let mut buf = [0u8; 4096];
+        while !seen.contains(needle) {
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .expect("the stream went quiet")
+                .unwrap();
+            assert!(n > 0, "the stream closed: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
     }
 
     /// Sends one HTTP/1.1 request and returns the status and body.
@@ -412,6 +526,135 @@ mod tests {
             seen.push_str(&String::from_utf8_lossy(&buf[..n]));
         }
         assert!(seen.contains("data: {"), "{seen}");
+    }
+
+    const AUTH: &str = "Authorization: Bearer s3cret";
+    const SET: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_capability","arguments":{"capability":"clipboard","method":"set","args":{"text":"x"}}}}"#;
+    const SET_DIRECT: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"laptop_clipboard_set","arguments":{"text":"x"}}}"#;
+    const GET: &str = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"laptop_clipboard_get","arguments":{}}}"#;
+    const LIST: &str = r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#;
+
+    #[tokio::test]
+    async fn refuses_destructive_methods_by_default() {
+        let (addr, _, fake) = start_with(false, Limits::default()).await;
+        for call in [SET, SET_DIRECT] {
+            let (status, body) = send(addr, "POST", "/mcp", &[AUTH], call).await;
+            assert_eq!(status, 200);
+            let answer: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(answer["result"]["isError"], true, "{body}");
+            let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("http_destructive = true"), "{text}");
+        }
+        assert!(fake.calls.lock().unwrap().is_empty(), "nothing ran");
+
+        let (_, body) = send(addr, "POST", "/mcp", &[AUTH], LIST).await;
+        assert!(body.contains("laptop_clipboard_get"), "{body}");
+        assert!(!body.contains("laptop_clipboard_set"), "{body}");
+
+        // What only reads still runs.
+        let (_, body) = send(addr, "POST", "/mcp", &[AUTH], GET).await;
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["result"]["content"][0]["text"], "copied");
+    }
+
+    #[tokio::test]
+    async fn runs_destructive_methods_when_allowed() {
+        let (addr, _, fake) = start_with(true, Limits::default()).await;
+        for call in [SET, SET_DIRECT] {
+            let (_, body) = send(addr, "POST", "/mcp", &[AUTH], call).await;
+            let answer: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(answer["result"]["content"][0]["text"], "done", "{body}");
+        }
+        assert_eq!(fake.calls.lock().unwrap().len(), 2);
+        let (_, body) = send(addr, "POST", "/mcp", &[AUTH], LIST).await;
+        assert!(body.contains("laptop_clipboard_set"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn closes_a_connection_that_sends_no_headers() {
+        let (addr, _, _) = start_with(false, quick()).await;
+        for sent in ["", "POST /mcp HTTP/1.1\r\nHost: x\r\n"] {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(sent.as_bytes()).await.unwrap();
+            let mut out = Vec::new();
+            // The server hangs up; without the timeout this read never ends.
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+                .await
+                .expect("the connection stayed open")
+                .unwrap();
+        }
+
+        // A kept-alive connection with no next request goes the same way.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut out))
+            .await
+            .expect("the idle connection stayed open")
+            .unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn answers_408_when_the_body_never_comes() {
+        let (addr, _, _) = start_with(false, quick()).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                format!("POST /mcp HTTP/1.1\r\nHost: x\r\n{AUTH}\r\nContent-Length: 40\r\n\r\n{{")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut out))
+            .await
+            .expect("no answer")
+            .unwrap();
+        assert!(out.starts_with("HTTP/1.1 408"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_outlives_the_timeouts() {
+        let (addr, s, _) = start_with(false, quick()).await;
+        let (mut stream, mut seen) = open_events(addr).await;
+        // Well past both timeouts, the stream still carries notices.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        s.notices_for_test(
+            json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }),
+        );
+        read_until(&mut stream, &mut seen, "list_changed").await;
+    }
+
+    #[tokio::test]
+    async fn serves_no_more_connections_than_the_cap() {
+        let limits = Limits {
+            max_connections: 1,
+            ..Limits::default()
+        };
+        let (addr, _, _) = start_with(false, limits).await;
+        let (held, _) = open_events(addr).await;
+
+        // The second connection waits while the stream holds the slot.
+        let mut second = TcpStream::connect(addr).await.unwrap();
+        second
+            .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let early =
+            tokio::time::timeout(Duration::from_millis(300), second.read_to_string(&mut out)).await;
+        assert!(early.is_err(), "answered past the cap: {out}");
+
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), second.read_to_string(&mut out))
+            .await
+            .expect("the freed slot was not used")
+            .unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     }
 
     #[test]

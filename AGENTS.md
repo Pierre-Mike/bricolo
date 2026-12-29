@@ -72,7 +72,7 @@ Tools: `just`, `cargo-nextest`, `cargo-deny` and `lefthook`. Run `lefthook insta
 | `plugins/hello` | The smallest plugin; the runtime's integration tests load it |
 | `plugins/window-tiler` | Tiles the focused window with cmd+alt+left, right and up |
 | `apps/<app>` | The source of the apps this node runs: `plugin/` (a standalone crate, outside the workspace and `just plugins`), or `script/`, and `sidecar/`; `apps/shared/sidecars/` holds sidecars several apps use. `node.toml` and `plugins.lock` point here. See [apps/README.md](apps/README.md) |
-| `fixtures/probe` | Test plugin that spins, traps or reads a file on command |
+| `fixtures/probe` | Test plugin that spins, traps, reads a file or takes memory on command |
 | `fixtures/caps` | Test plugin that calls clipboard, window, app, notify, tts, hotkey, shell, http, ui, mic and audio on command |
 | `templates/<name>` | One `bricolo new` template: `plugin.toml.tmpl`, `src/lib.rs.tmpl` (the adapter) and `src/domain.rs.tmpl` (pure logic and tests) |
 | `templates/common` | What every `bricolo new` crate gets: `Cargo.toml`, the standalone workspace, the toolchain file |

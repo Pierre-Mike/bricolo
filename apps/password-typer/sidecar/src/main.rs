@@ -193,6 +193,41 @@ mod touch_id {
     }
 }
 
+/// The headers of a request that say where it comes from.
+#[derive(Default)]
+struct Sender {
+    host: Option<String>,
+    origin: Option<String>,
+    site: Option<String>,
+}
+
+const CROSS_SITE: &str = "cross-site request refused";
+
+/// Why a request is not answered, or `None`. Any web page the user visits
+/// can send requests to 127.0.0.1, so the Host header must be this server's
+/// loopback address (a page that got here through DNS rebinding sends its
+/// own name), and a request the browser marks as coming from another site,
+/// with Origin or Sec-Fetch-Site, is refused. The node, curl and scripts
+/// send neither header.
+fn refused(from: &Sender, port: u16) -> Option<&'static str> {
+    let own = |value: &str, scheme: &str| {
+        ["127.0.0.1", "localhost", "[::1]"]
+            .iter()
+            .any(|name| value.eq_ignore_ascii_case(&format!("{scheme}{name}:{port}")))
+    };
+    if !from.host.as_deref().is_some_and(|host| own(host, "")) {
+        return Some("loopback only: the Host header is not this sidecar's address");
+    }
+    if from.origin.as_deref().is_some_and(|origin| !own(origin, "http://")) {
+        return Some(CROSS_SITE);
+    }
+    let site = from.site.as_deref().unwrap_or("none");
+    if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
+        return Some(CROSS_SITE);
+    }
+    None
+}
+
 /// Reads one request: the method, the path and the body.
 fn read_request(stream: &TcpStream) -> Result<(String, String, Vec<u8>), Reply> {
     let bad = |why: &str| (400, TEXT, format!("{why}\n"));
@@ -204,6 +239,7 @@ fn read_request(stream: &TcpStream) -> Result<(String, String, Vec<u8>), Reply> 
         return Err(bad("bad request line"));
     };
     let mut length = 0;
+    let mut from = Sender::default();
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).map_err(|_| bad("bad header"))?;
@@ -211,11 +247,21 @@ fn read_request(stream: &TcpStream) -> Result<(String, String, Vec<u8>), Reply> 
         if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().map_err(|_| bad("bad Content-Length"))?;
+        let Some((name, value)) = header.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.parse().map_err(|_| bad("bad Content-Length"))?,
+            "host" => from.host = Some(value.to_string()),
+            "origin" => from.origin = Some(value.to_string()),
+            "sec-fetch-site" => from.site = Some(value.to_string()),
+            _ => {}
         }
+    }
+    let port = stream.local_addr().map_err(|_| bad("no local address"))?.port();
+    if let Some(why) = refused(&from, port) {
+        return Err((403, "application/json", format!("{{\"error\": \"{why}\"}}\n")));
     }
     if length > MAX_BODY {
         return Err((413, TEXT, "the body is larger than 4 KiB\n".into()));
@@ -255,6 +301,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         401 => "Unauthorized",
         404 => "Not Found",
         408 => "Request Timeout",
@@ -367,12 +414,69 @@ mod tests {
             });
         });
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        client
-            .write_all(b"POST /authenticate HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nok")
-            .unwrap();
+        let request = format!("POST /authenticate HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\nok");
+        client.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{answer}");
         assert!(answer.ends_with("\r\n\r\ncancelled\n"), "{answer}");
+    }
+
+    fn sender(host: &str, origin: Option<&str>, site: Option<&str>) -> Sender {
+        Sender {
+            host: Some(host.into()),
+            origin: origin.map(Into::into),
+            site: site.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_plain_loopback_request_is_not_refused() {
+        for host in ["127.0.0.1:8700", "localhost:8700", "LOCALHOST:8700", "[::1]:8700"] {
+            assert_eq!(refused(&sender(host, None, None), 8700), None, "{host}");
+        }
+        let same = sender("127.0.0.1:8700", Some("http://localhost:8700"), Some("same-origin"));
+        assert_eq!(refused(&same, 8700), None);
+        assert_eq!(refused(&sender("127.0.0.1:8700", None, Some("none")), 8700), None);
+    }
+
+    #[test]
+    fn a_host_that_is_not_this_sidecar_is_refused() {
+        assert!(refused(&Sender::default(), 8700).unwrap().starts_with("loopback only"));
+        for host in ["", "evil.example:8700", "127.0.0.1.evil.example:8700", "127.0.0.1", "127.0.0.1:9999"] {
+            let why = refused(&sender(host, None, None), 8700);
+            assert!(why.unwrap().starts_with("loopback only"), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_request_from_another_site_is_refused() {
+        for origin in ["https://evil.example", "null", "http://127.0.0.1:9999", "https://127.0.0.1:8700"] {
+            let from = sender("127.0.0.1:8700", Some(origin), None);
+            assert_eq!(refused(&from, 8700), Some(CROSS_SITE), "{origin}");
+        }
+        for site in ["cross-site", "same-site"] {
+            let from = sender("127.0.0.1:8700", None, Some(site));
+            assert_eq!(refused(&from, 8700), Some(CROSS_SITE), "{site}");
+        }
+    }
+
+    #[test]
+    fn a_cross_site_request_opens_no_prompt() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let busy = AtomicBool::new(false);
+            serve(listener.accept().unwrap().0, &busy, &|_| panic!("the prompt opened"));
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!(
+            "POST /authenticate HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
+        assert!(answer.ends_with("{\"error\": \"cross-site request refused\"}\n"), "{answer}");
     }
 }

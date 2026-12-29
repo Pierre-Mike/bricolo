@@ -17,6 +17,8 @@ The sidecar watches Tailscale with two read-only commands, `tailscale status --j
 
 `/lease`, `/funnel`, `/tunnel`, `/release` and `/check` also take a GET with query parameters (`/lease?owner=x&port=8794`), and a JSON or form body. `/arm` and `/disarm` are POST only.
 
+A request from a web page is refused with 403, GET or POST: one whose `Host` is not `127.0.0.1:8795` (or `localhost`, `[::1]`), or that carries an `Origin` or `Sec-Fetch-Site` of another site. Any page you visit can send requests to 127.0.0.1, and a lease publishes a port to the internet. curl and the voice agent send neither header.
+
 The state always has every key:
 
 ```json

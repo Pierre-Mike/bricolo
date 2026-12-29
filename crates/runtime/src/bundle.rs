@@ -35,6 +35,9 @@ pub fn pack(files: &Files) -> Result<Vec<u8>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     for (path, bytes) in files {
+        if !safe_path(path) {
+            return Err(unsafe_path(path));
+        }
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(bytes.len() as u64);
@@ -50,7 +53,7 @@ pub fn pack(files: &Files) -> Result<Vec<u8>> {
         .map_err(|e| invalid(format!("cannot pack: {e}")))
 }
 
-/// Reads a bundle. Refuses links, paths that leave the root, repeated
+/// Reads a bundle. Refuses links, paths that fail [`safe_path`], repeated
 /// paths, and more than [`MAX_SIZE`] bytes in total.
 pub fn unpack(bytes: &[u8]) -> Result<Files> {
     let bad = |e: std::io::Error| invalid(format!("not a valid bundle: {e}"));
@@ -71,9 +74,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Files> {
             )));
         }
         if !safe_path(&path) {
-            return Err(invalid(format!(
-                "bundle entry {path:?} leaves the bundle root"
-            )));
+            return Err(unsafe_path(&path));
         }
         let mut data = Vec::new();
         entry
@@ -94,14 +95,46 @@ pub fn unpack(bytes: &[u8]) -> Result<Files> {
     Ok(files)
 }
 
-/// A relative `/`-separated path with no `.`, `..` or empty parts.
+pub(crate) fn unsafe_path(path: &str) -> Error {
+    invalid(format!(
+        "bundle entry {path:?} leaves the bundle root, or is not a file name every system accepts"
+    ))
+}
+
+/// A relative `/`-separated path that stays under the folder it is joined
+/// to on every system, whichever one packed the bundle: no `.`, `..` or
+/// empty parts, and nothing Windows reads as a drive, a separator or a
+/// device (`:`, `\`, control characters, `NUL` or `com1.lua`, a part ending
+/// in a dot or a space).
 pub fn safe_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains('\\')
-        && !path.contains('\0')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+    !path.is_empty() && path.split('/').all(safe_part)
+}
+
+fn safe_part(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.ends_with(['.', ' '])
+        && !part.contains(|c: char| c == ':' || c == '\\' || c.is_control())
+        && !reserved_on_windows(part)
+}
+
+/// Windows opens these names as devices, with any extension: `CON`,
+/// `nul.lua`, `COM1.tar.gz`.
+fn reserved_on_windows(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let digit = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    // Windows also takes the superscript digits here.
+    matches!(
+        digit,
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")
+    )
 }
 
 /// The sha256 of a set of files: each path, a zero byte, its length and
@@ -233,6 +266,7 @@ mod tests {
             assert!(!safe_path(bad), "{bad}");
         }
         assert!(safe_path("lib/text.lua"));
+        assert!(pack(&files(&[("../x.lua", "")])).is_err());
         // tar's builder refuses `..` itself, so write the header by hand.
         let mut header = tar::Header::new_gnu();
         header.as_old_mut().name[..9].copy_from_slice(b"../x.lua\0");
@@ -247,6 +281,101 @@ mod tests {
         let err = unpack(&gz.finish().unwrap()).unwrap_err();
         assert!(err.to_string().contains("leaves the bundle root"), "{err}");
         assert!(unpack(b"not a gzip").is_err());
+    }
+
+    #[test]
+    fn safe_paths_stay_under_the_root_on_every_system() {
+        let cases = [
+            // What bundles hold.
+            ("speak.lua", true),
+            ("lib/text.lua", true),
+            ("lib/deep/er/text.lua", true),
+            ("plugin.toml", true),
+            ("plugin.wasm", true),
+            ("README.md", true),
+            ("my-script_2.lua", true),
+            ("with space.lua", true),
+            (".hidden.lua", true),
+            ("a.b.lua", true),
+            ("caf\u{e9}.lua", true),
+            // Names that only start like a device.
+            ("console.lua", true),
+            ("null.lua", true),
+            ("com.lua", true),
+            ("com0.lua", true),
+            ("com10.lua", true),
+            ("lpt.lua", true),
+            ("lib/auxiliary.lua", true),
+            // Leaving the root.
+            ("", false),
+            ("/", false),
+            ("/etc/x.lua", false),
+            ("..", false),
+            ("../x.lua", false),
+            ("a/../x.lua", false),
+            ("a/./x.lua", false),
+            ("./x.lua", false),
+            ("a//x.lua", false),
+            ("a/", false),
+            // Windows drives, streams and separators.
+            ("C:/Users/me/evil.lua", false),
+            ("C:evil.lua", false),
+            ("c:\\evil.lua", false),
+            ("lib/x.lua:stream", false),
+            ("lib\\x.lua", false),
+            ("..\\x.lua", false),
+            ("\\\\server\\share\\x.lua", false),
+            ("//server/share/x.lua", false),
+            // Control characters.
+            ("a\0.lua", false),
+            ("a\n.lua", false),
+            ("lib/a\t.lua", false),
+            ("a\u{7f}.lua", false),
+            ("a\u{85}.lua", false),
+            // Windows devices, and names it trims.
+            ("CON", false),
+            ("con.lua", false),
+            ("PRN.lua", false),
+            ("aux.lua", false),
+            ("lib/Aux.lua", false),
+            ("nul", false),
+            ("NUL.tar.gz", false),
+            ("nul .lua", false),
+            ("COM1", false),
+            ("com9.lua", false),
+            ("lpt1.lua", false),
+            ("LPT9", false),
+            ("com\u{b9}.lua", false),
+            ("aux/x.lua", false),
+            ("x.lua.", false),
+            ("x.lua ", false),
+            ("lib./x.lua", false),
+            ("lib /x.lua", false),
+            ("...", false),
+        ];
+        for (path, safe) in cases {
+            assert_eq!(safe_path(path), safe, "{path:?}");
+            let set = files(&[(path, "")]);
+            assert_eq!(pack(&set).is_ok(), safe, "pack {path:?}");
+        }
+    }
+
+    #[test]
+    fn unpack_refuses_a_windows_drive_path() {
+        // `pack` refuses the path, so build the archive by hand.
+        let mut header = tar::Header::new_gnu();
+        let name = b"C:/Users/me/evil.lua";
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_size(1);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        let mut tar = tar::Builder::new(Vec::new());
+        tar.append(&header, &b"x"[..]).unwrap();
+        let raw = tar.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &raw).unwrap();
+        let err = unpack(&gz.finish().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("C:/Users/me/evil.lua"), "{err}");
     }
 
     #[test]

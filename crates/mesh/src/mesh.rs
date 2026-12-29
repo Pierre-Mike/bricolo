@@ -37,8 +37,8 @@ use crate::transport::{
     TransportStatus, close,
 };
 use crate::wire::{
-    Codec, Header, Json, Kind, MAX_CALL_FRAME, MAX_MEDIA_FRAME, Postcard, Response, WireError,
-    read_frame, recv_value, send_value, write_frame,
+    Codec, Header, Json, Kind, MAX_CALL_FRAME, MAX_HEADER, MAX_MEDIA_FRAME, Postcard, ReadFailure,
+    Response, WireError, read_frame, recv_value, send_value, write_frame,
 };
 
 /// How long a connection attempt over one transport may take.
@@ -81,9 +81,18 @@ pub struct MeshConfig {
     /// The transports to run, in order of preference: a peer is dialled
     /// over the first one that reaches it. Each also accepts connections.
     pub transports: Vec<TransportConfig>,
-    /// Deadline for one remote call.
+    /// Deadline for one remote call this node makes. A call a peer makes
+    /// here gets at most [`SERVED_DEADLINE_FACTOR`] times this, whatever
+    /// deadline the peer asks for.
     pub call_timeout: Duration,
 }
+
+/// The longest a peer's call may run here, in this node's own call
+/// deadlines. A peer sends its own deadline with each call, and its
+/// `timeout_secs` may be longer than this node's, for a slow transcription
+/// say; four times leaves room for that, like the four deadlines a plugin
+/// bundle gets. A peer that asks for more, or for none, gets this.
+pub const SERVED_DEADLINE_FACTOR: u32 = 4;
 
 impl Default for MeshConfig {
     fn default() -> Self {
@@ -194,6 +203,17 @@ impl Shared {
     fn with_link(&self, name: &str, f: impl FnOnce(&mut Link)) {
         if let Some(link) = self.state.lock().unwrap().links.get_mut(name) {
             f(link);
+        }
+    }
+
+    /// How long a call from a peer may run: what its header asks for, up
+    /// to [`SERVED_DEADLINE_FACTOR`] call deadlines. 0 asks for no
+    /// deadline, which no peer gets.
+    fn served_deadline(&self, deadline_ms: u64) -> Duration {
+        let cap = self.call_timeout.saturating_mul(SERVED_DEADLINE_FACTOR);
+        match deadline_ms {
+            0 => cap,
+            ms => Duration::from_millis(ms).min(cap),
         }
     }
 
@@ -854,8 +874,12 @@ async fn serve_stream(
     mut recv: RecvStream,
 ) {
     let header: Header =
-        match tokio::time::timeout(HEADER_TIMEOUT, recv_value(&mut recv, MAX_CALL_FRAME)).await {
+        match tokio::time::timeout(HEADER_TIMEOUT, recv_value(&mut recv, MAX_HEADER)).await {
             Ok(Ok(header)) => header,
+            Ok(Err(ReadFailure::TooLarge(n))) => {
+                tracing::warn!(peer = %id, "dropped a stream: its header claims {n} bytes");
+                return;
+            }
             _ => return,
         };
     let Some(s) = shared.upgrade() else { return };
@@ -869,7 +893,8 @@ async fn serve_stream(
     let call = format!("{}.{}", header.capability, header.method);
     if header.kind == Kind::Call && header.capability == capabilities::MESH {
         // Read the (empty) arguments so the caller's stream finishes cleanly.
-        let _ = tokio::time::timeout(HEADER_TIMEOUT, read_frame(&mut recv, MAX_CALL_FRAME)).await;
+        // Any listed peer may call `mesh`, so they get no more room.
+        let _ = tokio::time::timeout(HEADER_TIMEOUT, read_frame(&mut recv, MAX_HEADER)).await;
         let result = match header.method.as_str() {
             "methods" => Postcard::encode(&capabilities::allowed_methods(|c| peer.allows(c))),
             other => Err(CallError::Failed(format!("mesh has no method {other}"))),
@@ -892,6 +917,7 @@ async fn serve_stream(
                     .insert(header.capability.clone(), SystemTime::now());
             });
             let providers = s.local.get().cloned();
+            let deadline = s.served_deadline(header.deadline_ms);
             drop(s);
             let args =
                 match tokio::time::timeout(HEADER_TIMEOUT, read_frame(&mut recv, MAX_CALL_FRAME))
@@ -911,13 +937,12 @@ async fn serve_stream(
                 &header.method,
                 &args,
             );
+            // The deadline is this node's to bound: the header's is the
+            // peer's wish.
             let work = async {
-                match header.deadline_ms {
-                    0 => work.await,
-                    ms => tokio::time::timeout(Duration::from_millis(ms), work)
-                        .await
-                        .unwrap_or(Err(CallError::Timeout)),
-                }
+                tokio::time::timeout(deadline, work)
+                    .await
+                    .unwrap_or(Err(CallError::Timeout))
             };
             // The caller dropping its side stops this stream; dropping
             // `work` then cancels the provider's future.
@@ -972,5 +997,168 @@ async fn serve_stream(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+    use bricolo_providers::tts::TtsStatus;
+    use bricolo_providers::{LocalOptions, ProviderEvent};
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// Never finishes speaking.
+    struct HangingTts;
+
+    #[async_trait]
+    impl TtsProvider for HangingTts {
+        async fn speak(&self, _: &Caller, _: String, _: Option<String>) -> Result<(), CallError> {
+            std::future::pending().await
+        }
+        async fn stop(&self, _: &Caller) -> Result<(), CallError> {
+            Ok(())
+        }
+        async fn status(&self, _: &Caller) -> Result<TtsStatus, CallError> {
+            Ok(TtsStatus {
+                speaking: true,
+                queued: 0,
+                voice: None,
+            })
+        }
+    }
+
+    /// `a` may call `tts` on `b`, which serves [`HangingTts`] and has
+    /// `b_timeout` as its call deadline.
+    async fn pair(dir: &std::path::Path, b_timeout: Duration) -> (Mesh, Mesh) {
+        let start = |config| Mesh::start(SecretKey::generate(), PeerList::default(), config);
+        let a = start(MeshConfig::local_only()).await.unwrap();
+        let b = start(MeshConfig {
+            call_timeout: b_timeout,
+            ..MeshConfig::local_only()
+        })
+        .await
+        .unwrap();
+        let sink: bricolo_providers::EventSink = Arc::new(|_: &str, _: ProviderEvent| {});
+        let local = Providers::local(LocalOptions::new(dir.to_path_buf()), sink);
+        b.serve(Providers {
+            tts: Arc::new(HangingTts),
+            ..local
+        });
+        let trust = |on: &Mesh, name: &str, other: &Mesh, allow: &[&str]| {
+            let mut peer = Peer::new(name, other.id(), allow);
+            peer.addrs = other.bound();
+            let mut list = PeerList::default();
+            list.insert(peer);
+            on.set_peers(list);
+        };
+        trust(&a, "b", &b, &[]);
+        trust(&b, "a", &a, &["tts"]);
+        a.wait_connected("b", WAIT).await.unwrap();
+        (a, b)
+    }
+
+    fn speak(deadline_ms: u64, plugin: String) -> (Header, Vec<u8>) {
+        let header = Header {
+            id: 1,
+            kind: Kind::Call,
+            capability: "tts".into(),
+            method: "speak".into(),
+            deadline_ms,
+            plugin,
+        };
+        let args = Postcard::encode(&("hang".to_string(), None::<String>)).unwrap();
+        (header, args)
+    }
+
+    /// Sends one call on a stream of its own, as a peer that writes its
+    /// own headers would, and reads the answer.
+    async fn raw_call(mesh: &Mesh, header: &Header, args: &[u8]) -> Result<Response, ReadFailure> {
+        let conn = mesh.remote("b").expect("b is connected").conn;
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send_value(&mut send, header).await.unwrap();
+        // The peer may stop reading before the arguments are out.
+        if write_frame(&mut send, args).await.is_ok() {
+            send.finish();
+        }
+        recv_value(&mut recv, MAX_CALL_FRAME).await
+    }
+
+    #[test]
+    fn a_served_deadline_never_passes_the_cap() {
+        let id = SecretKey::generate().public();
+        let shared = |call_timeout| Shared {
+            id,
+            transports: Vec::new(),
+            relays: false,
+            call_timeout,
+            next_id: AtomicU64::new(1),
+            state: Mutex::default(),
+            local: OnceLock::new(),
+            streams: Mutex::default(),
+            datagrams: Mutex::default(),
+            home: PathBuf::new(),
+        };
+        let s = shared(Duration::from_secs(30));
+        let cap = Duration::from_secs(120);
+        assert_eq!(s.served_deadline(0), cap);
+        assert_eq!(s.served_deadline(u64::MAX), cap);
+        assert_eq!(s.served_deadline(120_001), cap);
+        assert_eq!(s.served_deadline(30_000), Duration::from_secs(30));
+        assert_eq!(s.served_deadline(90_000), Duration::from_secs(90));
+        assert_eq!(s.served_deadline(1), Duration::from_millis(1));
+        // A deadline too long to multiply is still a deadline.
+        assert_eq!(shared(Duration::MAX).served_deadline(0), Duration::MAX);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_that_asks_for_no_deadline_times_out_at_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let timeout = Duration::from_millis(50);
+        let cap = timeout * SERVED_DEADLINE_FACTOR;
+        let (a, b) = pair(dir.path(), timeout).await;
+
+        for deadline_ms in [0, u64::MAX] {
+            let (header, args) = speak(deadline_ms, "test".into());
+            let started = Instant::now();
+            let answer = tokio::time::timeout(WAIT, raw_call(&a, &header, &args))
+                .await
+                .expect("b never answered: the peer lifted its deadline");
+            assert_eq!(answer, Ok(Err(WireError::Timeout)));
+            let took = started.elapsed();
+            assert!(took >= cap, "answered after {took:?}, before the cap");
+            assert!(took < Duration::from_secs(1), "answered after {took:?}");
+        }
+
+        // A shorter deadline is still the caller's to ask for.
+        let (header, args) = speak(10, "test".into());
+        let started = Instant::now();
+        let answer = raw_call(&a, &header, &args).await;
+        assert_eq!(answer, Ok(Err(WireError::Timeout)));
+        assert!(started.elapsed() < cap);
+        tokio::join!(a.close(), b.close());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_header_over_the_cap_is_dropped_and_the_connection_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = pair(dir.path(), Duration::from_millis(50)).await;
+
+        let (header, args) = speak(0, "p".repeat(MAX_HEADER));
+        let answer = tokio::time::timeout(WAIT, raw_call(&a, &header, &args))
+            .await
+            .expect("b kept the stream open");
+        assert!(
+            matches!(answer, Err(ReadFailure::End | ReadFailure::Broken(_))),
+            "{answer:?}"
+        );
+
+        // The same connection still carries calls.
+        let (header, args) = speak(0, "test".into());
+        let answer = tokio::time::timeout(WAIT, raw_call(&a, &header, &args)).await;
+        assert_eq!(answer, Ok(Ok(Err(WireError::Timeout))));
+        tokio::join!(a.close(), b.close());
     }
 }

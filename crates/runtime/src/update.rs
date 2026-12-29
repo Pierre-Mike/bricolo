@@ -44,11 +44,15 @@ pub fn check(
     let entries = lock
         .plugins
         .iter()
-        .map(|(n, e)| (n, &e.source))
-        .chain(lock.scripts.iter().map(|(n, e)| (n, &e.source)));
+        .map(|(n, e)| (n, &e.source, Kind::Plugin))
+        .chain(
+            lock.scripts
+                .iter()
+                .map(|(n, e)| (n, &e.source, Kind::Scripts)),
+        );
     let mut found = false;
     let mut checks = Vec::new();
-    for (name, source) in entries {
+    for (name, source, kind) in entries {
         if only.is_some_and(|o| o != name) {
             continue;
         }
@@ -56,7 +60,10 @@ pub fn check(
         if !source.starts_with("github:") {
             continue;
         }
-        checks.push((name.clone(), check_one(engine, github, paths, name, source)));
+        checks.push((
+            name.clone(),
+            check_one(engine, github, paths, name, source, kind),
+        ));
     }
     if let Some(name) = only
         && !found
@@ -68,12 +75,57 @@ pub fn check(
     Ok(checks)
 }
 
+/// What a lock entry is. A plugin runs in the sandbox and a script does
+/// not, so an entry is only ever replaced by a package of its own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plugin,
+    Scripts,
+}
+
+impl Kind {
+    fn of(package: &Package) -> Self {
+        match package {
+            Package::Plugin(_) => Kind::Plugin,
+            Package::Scripts(_) => Kind::Scripts,
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Plugin => "a plugin",
+            Kind::Scripts => "a script bundle",
+        }
+    }
+}
+
+/// The package of `kind` among those a source holds under `name`. A
+/// source may hold a plugin and a script bundle of the same name.
+fn pick(packages: Vec<Package>, kind: Kind, name: &str, source: &str) -> Result<Package> {
+    let other = packages.first().map(Kind::of);
+    packages
+        .into_iter()
+        .find(|p| Kind::of(p) == kind)
+        .ok_or_else(|| {
+            Error::Invalid(match other {
+                Some(other) => format!(
+                    "{name} is installed as {}, but {source} now holds {} of that name; \
+                     uninstall {name} and install it again if you want the change",
+                    kind.noun(),
+                    other.noun()
+                ),
+                None => format!("{source} holds no package named {name}"),
+            })
+        })
+}
+
 fn check_one(
     engine: &WasmEngine,
     github: &GitHub,
     paths: &Paths,
     name: &str,
     source: &str,
+    kind: Kind,
 ) -> Result<Check> {
     let Source::GitHub(locked) = Source::parse(source)? else {
         unreachable!("only github: sources reach here");
@@ -101,9 +153,9 @@ fn check_one(
     if !newer(&latest, &current_tag) {
         return Ok(check);
     }
-    let mut resolved =
-        install::resolve_release(engine, github, &locked, &latest_release, Some(name))?;
-    let package = resolved.packages.remove(0);
+    let resolved = install::resolve_release(engine, github, &locked, &latest_release, Some(name))?;
+    let from = resolved.source.to_string();
+    let package = pick(resolved.packages, kind, name, &from)?;
     if let Package::Plugin(plan) = &package {
         let old = installed.map(|m| m.requested()).unwrap_or_default();
         check.added = diff(&plan.requested, &old);
@@ -139,7 +191,15 @@ pub fn restore(
         let result = if present {
             Ok(None)
         } else {
-            fetch_pinned(engine, github, name, &entry.source, &entry.sha256).map(Some)
+            fetch_pinned(
+                engine,
+                github,
+                name,
+                &entry.source,
+                &entry.sha256,
+                Kind::Plugin,
+            )
+            .map(Some)
         };
         out.push((name.clone(), result));
     }
@@ -154,7 +214,15 @@ pub fn restore(
         let result = if present {
             Ok(None)
         } else {
-            fetch_pinned(engine, github, name, &entry.source, &entry.sha256).map(Some)
+            fetch_pinned(
+                engine,
+                github,
+                name,
+                &entry.source,
+                &entry.sha256,
+                Kind::Scripts,
+            )
+            .map(Some)
         };
         out.push((name.clone(), result));
     }
@@ -167,10 +235,11 @@ fn fetch_pinned(
     name: &str,
     source: &str,
     sha256: &str,
+    kind: Kind,
 ) -> Result<Package> {
     let source = Source::parse(source)?;
-    let mut resolved = install::resolve(engine, github, &source, Some(name))?;
-    let package = resolved.packages.remove(0);
+    let resolved = install::resolve(engine, github, &source, Some(name))?;
+    let package = pick(resolved.packages, kind, name, &source.to_string())?;
     if package.sha256() != sha256 {
         return Err(Error::Invalid(format!(
             "{name} from {source} has sha256 {}, but plugins.lock pins {sha256}",

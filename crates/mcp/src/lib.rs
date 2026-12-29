@@ -12,4 +12,4 @@ pub mod stdio;
 
 pub use catalog::{Catalog, Method};
 pub use policy::Policy;
-pub use server::{Backend, CallFailure, NodeInfo, Server};
+pub use server::{Backend, CallFailure, NodeInfo, Scope, Server};

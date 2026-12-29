@@ -174,8 +174,9 @@ client                                            server
                                                 ◄──  frame: Result<postcard result, call-error>
 ```
 
-- A frame is a 4-byte big-endian length followed by the bytes. Call frames may hold up to 16 MiB, media frames up to 1 MiB.
-- `deadline_ms` is relative, because two devices' clocks may disagree. The server answers `timeout` when it passes.
+- A frame is a 4-byte big-endian length followed by the bytes. A header may hold up to 4 KiB, call arguments and results up to 16 MiB, media frames up to 1 MiB. The reader's buffer grows as the bytes arrive, 64 KiB at a time, so a length that claims more than the sender delivers costs no memory. A stream whose header is over the limit is dropped without an answer.
+- `deadline_ms` is relative, because two devices' clocks may disagree. The server answers `timeout` when it passes. The server caps it at four times its own `timeout_secs` (two minutes by default): a peer that asks for more, or sends 0 for none, gets the cap. A node that raises `timeout_secs` past that for calls to a slow peer raises it on that peer too.
+- A peer may have 128 streams open to a node on one connection: calls, media streams and datagrams sent on a stream. Past that, opening the next one waits until one ends.
 - Dropping the call on the client drops the stream. The server notices the stream stop and drops the provider's future, which cancels the work.
 - Calls and media streams share one connection. A busy media stream does not hold up calls, because QUIC limits how much data each stream may have in flight. The `a_long_stream_does_not_block_short_calls` test checks this.
 - A connection also carries unreliable datagrams, for real-time input, audio and video that would rather drop a packet than wait. See "Datagrams" below.
