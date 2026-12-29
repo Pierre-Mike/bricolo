@@ -260,8 +260,14 @@ mod tests {
 
     const HEAD: &str = "name = \"demo\"\nversion = \"0.1.0\"\ndescription = \"Does a thing.\"\n";
 
+    /// The drive an absolute path needs on Windows.
+    const DRIVE: &str = if cfg!(windows) { "C:" } else { "" };
+
     fn run(toml: &str, source: &str) -> Result<Manifest, String> {
-        let paths = Paths::new("/home/me/.config/bricolo", "/home/me/.local/share/bricolo");
+        let paths = Paths::new(
+            format!("{DRIVE}/home/me/.config/bricolo"),
+            format!("{DRIVE}/home/me/.local/share/bricolo"),
+        );
         let files = Files {
             manifest: format!("{HEAD}{toml}"),
             source: source.into(),
@@ -288,20 +294,20 @@ mod tests {
     #[test]
     fn a_draft_never_reaches_bricolos_own_files() {
         let read = "bricolo.disk.read('x')";
-        for path in [
-            "disk:/",
-            "disk:read:/home/me",
-            "disk:/home/me/.config",
-            "disk:/home/me/.config/bricolo/scripts",
-            "disk:/home/me/.Config/Bricolo/scripts",
-            "disk:read:/home/me/Notes/../.local/share/bricolo",
+        for (kind, path) in [
+            ("disk:", "/"),
+            ("disk:read:", "/home/me"),
+            ("disk:", "/home/me/.config"),
+            ("disk:", "/home/me/.config/bricolo/scripts"),
+            ("disk:", "/home/me/.Config/Bricolo/scripts"),
+            ("disk:read:", "/home/me/Notes/../.local/share/bricolo"),
         ] {
-            let toml = format!("imports = [\"disk\"]\npermissions = [\"{path}\"]");
+            let toml = format!("imports = [\"disk\"]\npermissions = [\"{kind}{DRIVE}{path}\"]");
             let err = run(&toml, read).unwrap_err();
             assert!(err.contains("bricolo's own files"), "{path}: {err}");
         }
-        let toml = "imports = [\"disk\"]\npermissions = [\"disk:/home/me/Notes\"]";
-        assert!(run(toml, read).is_ok());
+        let toml = format!("imports = [\"disk\"]\npermissions = [\"disk:{DRIVE}/home/me/Notes\"]");
+        assert!(run(&toml, read).is_ok());
     }
 
     #[cfg(unix)]

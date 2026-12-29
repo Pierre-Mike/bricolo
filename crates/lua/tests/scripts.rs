@@ -2191,7 +2191,8 @@ async fn a_limited_script_reaches_only_what_its_toml_lists() {
     let mut rig = Node::new();
     let open = rig.dir.parent().unwrap().join("open");
     std::fs::create_dir_all(&open).unwrap();
-    std::fs::write(rig.dir.parent().unwrap().join("secret"), "s").unwrap();
+    let secret = rig.dir.parent().unwrap().join("secret");
+    std::fs::write(&secret, "s").unwrap();
     rig.write("lib/util.lua", "return 1");
     rig.write("small.toml", &format!("disk\ndisk:{}", open.display()));
     rig.write(
@@ -2206,8 +2207,9 @@ async fn a_limited_script_reaches_only_what_its_toml_lists() {
             local _, denied = bricolo.disk.read("{1}")
             bricolo.log.info("outside " .. tostring(denied))
             "#,
-            open.display(),
-            rig.dir.parent().unwrap().join("secret").display(),
+            // Windows takes `/` too, and `\` would start an escape in Lua.
+            open.display().to_string().replace('\\', "/"),
+            secret.display().to_string().replace('\\', "/"),
         ),
     );
     rig.start(false).await;
