@@ -2,7 +2,7 @@
 //! events into callback coroutines, restarts the script once after an
 //! uncaught error, and disposes it on stop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -73,6 +73,10 @@ pub struct Spec {
     /// `<name>.lua`: the script's identity for providers, kv and logs.
     pub caller: Caller,
     pub source: Vec<u8>,
+    /// The text of the `<name>.toml` that limits it, if it has one.
+    pub limits_text: Option<String>,
+    /// What a limited script may call; `None` for a trusted one.
+    pub capabilities: Option<BTreeSet<String>>,
 }
 
 /// What the `bricolo` functions of one Lua state reach.
@@ -84,6 +88,8 @@ pub struct Ctx {
     pub modules: Modules,
     pub clock: Arc<Clock>,
     pub next_hotkey: AtomicU64,
+    /// See [`Spec::capabilities`].
+    pub capabilities: Option<BTreeSet<String>>,
 }
 
 pub enum Cmd {
@@ -121,6 +127,7 @@ impl Live {
             modules: modules.clone(),
             clock: Clock::new(),
             next_hotkey: AtomicU64::new(1),
+            capabilities: spec.capabilities.clone(),
         });
         let lua = sandbox::new_state(&ctx)
             .and_then(|lua| stdlib::install(&lua, &ctx).map(|()| lua))

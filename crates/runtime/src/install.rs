@@ -233,6 +233,7 @@ fn resolve_path(engine: &WasmEngine, path: &Path) -> Result<Vec<Package>> {
         )?)]);
     }
     if let Some(name) = file_name.strip_suffix(".lua") {
+        bundle::refuse_limited(path)?;
         let files = Files::from([(file_name.clone(), read()?)]);
         return Ok(vec![Package::Scripts(script_plan(
             name, "local", source, files,

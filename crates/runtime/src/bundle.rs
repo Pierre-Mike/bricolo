@@ -177,6 +177,19 @@ pub fn script_names(files: &Files) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// A script with a `<name>.toml` next to it is limited to what that file
+/// lists. Copied without the file it would be trusted with everything, and
+/// bundles do not carry it, so it does not travel at all.
+pub fn refuse_limited(script: &Path) -> Result<()> {
+    if script.with_extension("toml").exists() {
+        return Err(Error::Invalid(format!(
+            "{} is limited by the .toml next to it, and sharing would drop those limits",
+            script.display()
+        )));
+    }
+    Ok(())
+}
+
 /// The Lua files in `dir` and its subfolders, as a scripts bundle would
 /// hold them. Hidden files and folders are skipped.
 pub fn read_scripts_dir(dir: &Path) -> Result<Files> {
@@ -193,6 +206,7 @@ pub fn read_scripts_dir(dir: &Path) -> Result<Files> {
             if path.is_dir() {
                 walk(&path, &format!("{rel}/"), files)?;
             } else if name.ends_with(".lua") {
+                refuse_limited(&path)?;
                 let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
                 files.insert(rel, bytes);
             }
@@ -212,6 +226,16 @@ mod tests {
         list.iter()
             .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
             .collect()
+    }
+
+    #[test]
+    fn limited_scripts_are_not_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.lua"), "").unwrap();
+        assert!(read_scripts_dir(dir.path()).is_ok());
+        std::fs::write(dir.path().join("a.toml"), "").unwrap();
+        let err = read_scripts_dir(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("drop those limits"), "{err}");
     }
 
     #[test]

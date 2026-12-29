@@ -223,7 +223,7 @@ pub async fn follow(socket: &Path, on: impl FnMut(NodeEvent)) {
 
 /// The requests the hub may send. Anything else from the webview is
 /// refused, so a bug in the page cannot reach `call`.
-pub const ALLOWED: [&str; 18] = [
+pub const ALLOWED: [&str; 26] = [
     "status",
     "reload",
     "reload-script",
@@ -248,6 +248,16 @@ pub const ALLOWED: [&str; 18] = [
     "set-settings",
     // The mesh view's Connect buttons: add the MCP gateway to Claude.
     "mcp-connect",
+    // Home's Ask box: request an app, answer, install the draft the user
+    // saw, undo, stop, put away, read the code, and look for Claude Code.
+    "ask",
+    "ask-reply",
+    "ask-add",
+    "ask-undo",
+    "ask-stop",
+    "ask-close",
+    "ask-code",
+    "ai-check",
 ];
 
 /// Checks that `request` is one the hub may send.
@@ -285,6 +295,7 @@ mod pure_tests {
         assert!(allowed(&json!({ "cmd": "library" })).is_ok());
         assert!(allowed(&json!({ "cmd": "open-settings", "grant": "camera" })).is_ok());
         assert!(allowed(&json!({ "cmd": "restart-node" })).is_ok());
+        assert!(allowed(&json!({ "cmd": "ask", "text": "a clock" })).is_ok());
         assert!(allowed(&json!({ "cmd": "set-settings", "plugin": "p", "values": {} })).is_ok());
         assert!(allowed(&json!({ "cmd": "call", "capability": "disk" })).is_err());
         assert!(allowed(&json!({ "plugin": "p" })).is_err());

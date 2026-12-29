@@ -104,10 +104,12 @@ bricolo/
 │       ├── plugin.toml      manifest: name, version, imports, permissions, settings
 │       └── plugin.wasm
 └── scripts/
-    └── *.lua           quick personal automations
+    ├── *.lua           quick personal automations
+    └── *.toml          what the script of the same name is limited to
 
 ~/.local/share/bricolo/     what the node manages, not in dotfiles
 ├── node.key           iroh secret key, file mode 0600
+├── builds/            requests from the hub's Ask box, with their drafts
 ├── data/<plugin>/     each plugin's private folder (its only file access)
 └── logs/              one log file per day
 ```
@@ -1040,6 +1042,16 @@ Built on 2026-11-19. A recording used to hear the node's own speech from the spe
 - A 512-tap NLMS filter (32 ms) removes the echo. It adapts at full step for the first second of reference, then at a smaller step, and stops for 250 ms whenever the microphone is louder than 1.5 times the filter's own echo estimate, so the user's voice over the speaker is not learned as echo. No gate or suppressor follows, so the voice is not clipped.
 - It runs once, on samples in memory, on the blocking pool: no delay while the user speaks, and about 0.1 s at stop for a few seconds of audio. A recording with no overlapping reference costs nothing.
 - `[mic] echo_cancel = false` in `node.toml` turns it off. The tests in `echo.rs` use synthetic speech: at least 15 dB of echo removed, and the user's voice over the echo kept (correlation above 0.9). Not yet measured with a real speaker and microphone.
+
+### The Ask box
+
+Built on 2026-12-29. Use is covered in [ask.md](ask.md); the code is `crates/node/src/builder.rs` and `crates/ui/ui/js/ask.js`.
+
+- The output is a Lua script, which needs no toolchain on the user's machine. Scripts were trusted with everything, so `crates/lua` learned limits: `Options.read_limits` turns a `<name>.toml` into a `Limited` caller, and `crates/node/src/builder/check.rs` parses it with `Manifest`, the reader for `plugin.toml`. The Lua side leaves out unlisted capabilities, and the providers check `disk`, `shell` and `http` grants as they do for plugins.
+- The `.toml` is written before the script and removed after it. A script without one is trusted, so the other order would leave a moment with no limits.
+- The AI is `claude -p --restricted` with file tools only, in the draft's folder. The node installs, from its own copy of the draft that the user saw, so a file changed later in the folder has no effect.
+- Reading the script for `bricolo.<name>` only makes the access list tidy. A script can reach the table in ways that scan misses, and those calls still meet the limits at run time.
+- A new app has to run 1.5 s without a restart. One that fails is taken out, and its fix needs a new yes.
 
 ### Computer use: accessibility, process, device, scripting, virtual screens
 

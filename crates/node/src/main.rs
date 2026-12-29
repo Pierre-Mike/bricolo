@@ -1,5 +1,6 @@
 //! `bricolo`: runs the node and manages its plugins.
 
+mod builder;
 mod control;
 mod dev;
 mod gateway;

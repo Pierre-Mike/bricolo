@@ -58,6 +58,8 @@ A red "Recording" badge at the top, and a dot in the menu bar, show while a plug
 
 ### Home
 
+The box at the top builds an app from a sentence, with Claude. [Ask for an app](ask.md) covers it.
+
 A card holds what an app shows and the switches you reach for: its name and state dot, its status text, its [widget](#the-ui-capability) (a route, a summary, gauges, sliders, rows and so on), its main switch at the top right (its only one, like Voice agent's Call, or the one its route names, like Wireguard's Tunnel), and any other switch you added to the card. Brown noise shows its switch as a play button, and Dictation has its review switch under its shortcuts. A widget with graphs takes two columns, unless it has a summary, like Mac status's. A card for an app that is off says Off and hides its widget. A click on the card, or ↩ or Space, opens the app's drawer; a click on a switch only flips it.
 
 An app has a card on Home when it has a widget or a switch, unless you change it with Show on Home in its drawer. Below the cards, a line counts the apps that have none, with a link to Apps.
@@ -261,6 +263,13 @@ The node keeps tiles, widgets and panels even while no hub is connected; a hub t
 | `{"cmd":"open-settings","grant":"camera"}` | `{"opened": "<url>", "grant": ..}`; opens the grant's pane under Privacy & Security. An error off macOS |
 | `{"cmd":"restart-node"}` | `{"restarting": true}`; then the node stops everything and runs `bricolo run` again in the same process (same pid), so macOS answers the grants afresh. An error on Windows |
 | `{"cmd":"mcp-connect","client":"claude-code"}` | `{"connected": true, "message": ".."}`; adds the MCP gateway to Claude Code (`claude mcp add`) or, with `"claude-desktop"`, to Claude Desktop's config |
+| `{"cmd":"ai-check"}` | `{"ready", "problem", "fix"}`; whether Claude Code is installed, recent enough and signed in, and the command that fixes it |
+| `{"cmd":"ask","text":"<request>"}` | `{"id"}`; starts Claude on a new app |
+| `{"cmd":"ask-reply","id":"<id>","text":".."}` | `{"id"}`; answers Claude, or asks for a change |
+| `{"cmd":"ask-add","id":"<id>","rev":1}` | `{"added": "<name>"}`, or `{"fixing": "<name>"}` when it failed to start and went back to Claude. An error when `rev` is not the draft on show |
+| `{"cmd":"ask-undo","id":"<id>"}` | `{"undone": "<name>"}`; puts back the version before |
+| `{"cmd":"ask-stop","id":"<id>"}`, `{"cmd":"ask-close","id":"<id>"}` | stops Claude; takes a request off Home |
+| `{"cmd":"ask-code","id":"<id>"}` | `{"source", "limits"}`; the script and its `.toml` |
 
 A subscription sends:
 
@@ -269,11 +278,11 @@ A subscription sends:
 - `{"event":"logs","lines":[...]}` once, with the last 500 lines, then `{"event":"log","line":{"ts_ms":..,"plugin":..,"level":..,"message":..}}` for each new one. A line about one plugin, script or sidecar (`sidecar:<name>`) carries its name; the node's other lines say `node`.
 - `{"event":"lagged","skipped":n}` when the reader fell behind and lost `n` log lines.
 
-Each plugin and script in `status` has `hotkeys` (id to the chord bound now) and, for the ones changed in the hub, `hotkey_defaults` (id to the chord the app asked for). A script's ids are `h1`, `h2` and on, in the order of its `bind` calls. `status` also has `mcp`: `{"enabled", "http"}`, the gateway and its HTTP address. `status` now also has `active_sensors`, a list of `{plugin, sensor}`. The `mic` capability sets one while it records; scripts show as `<name>.lua`.
+Each plugin and script in `status` has `hotkeys` (id to the chord bound now) and, for the ones changed in the hub, `hotkey_defaults` (id to the chord the app asked for). A script's ids are `h1`, `h2` and on, in the order of its `bind` calls. `status` also has `builds`, the requests from the [Ask box](ask.md), newest first, and `mcp`: `{"enabled", "http"}`, the gateway and its HTTP address. `status` now also has `active_sensors`, a list of `{plugin, sensor}`. The `mic` capability sets one while it records; scripts show as `<name>.lua`.
 
 A node from before `subscribe` answers it with an error. `bricolo-ui` then asks for `status` every 2 seconds on the same connection instead.
 
-The hub sends only `status`, `reload`, `reload-script`, `enable`, `disable`, `restart-sidecar`, `wake-sidecar`, `sleep-sidecar`, `ui-action`, `fire`, `set-hotkey`, `library`, `permissions`, `open-settings`, `restart-node`, `settings`, `set-settings` and `mcp-connect`. `bricolo-ui` refuses anything else that comes from its web pages, so a bug in a page cannot reach `call`.
+The hub sends only `status`, `reload`, `reload-script`, `enable`, `disable`, `restart-sidecar`, `wake-sidecar`, `sleep-sidecar`, `ui-action`, `fire`, `set-hotkey`, `library`, `permissions`, `open-settings`, `restart-node`, `settings`, `set-settings`, `mcp-connect`, `ai-check` and the `ask` requests. `bricolo-ui` refuses anything else that comes from its web pages, so a bug in a page cannot reach `call`.
 
 ## Smoke test
 

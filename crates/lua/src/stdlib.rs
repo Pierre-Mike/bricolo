@@ -78,10 +78,47 @@ const CAPABILITIES: &[(&str, Install)] = &[
     ("virtual_screen", virtual_screen),
 ];
 
+/// The names of the tables under `bricolo` that hold capabilities.
+pub fn capability_tables() -> impl Iterator<Item = &'static str> {
+    CAPABILITIES.iter().map(|(name, _)| *name)
+}
+
+/// Whether the script may call the capability behind `bricolo.<table>`.
+fn allowed(ctx: &Ctx, table: &str) -> bool {
+    table == "log"
+        || ctx
+            .capabilities
+            .as_ref()
+            .is_none_or(|c| c.contains(&table.replace('_', "-")))
+}
+
+/// Stands in for a capability a limited script did not ask for: using it
+/// raises an error that says so. The functions themselves are never made.
+fn refused(lua: &Lua, ctx: &Ctx, name: &str) -> mlua::Result<Table> {
+    let message = format!(
+        "bricolo.{name} is not allowed: {}.toml does not list it in imports",
+        ctx.name
+    );
+    let table = lua.create_table()?;
+    let meta = lua.create_table()?;
+    meta.set(
+        "__index",
+        lua.create_function(move |_, _: MultiValue| -> mlua::Result<Value> {
+            Err(mlua::Error::runtime(&message))
+        })?,
+    )?;
+    table.set_metatable(Some(meta))?;
+    Ok(table)
+}
+
 /// Sets the `bricolo` and `print` globals.
 pub fn install(lua: &Lua, ctx: &Arc<Ctx>) -> mlua::Result<()> {
     let bricolo = lua.create_table()?;
     for (name, install) in CAPABILITIES {
+        if !allowed(ctx, name) {
+            bricolo.set(*name, refused(lua, ctx, name)?)?;
+            continue;
+        }
         let table = lua.create_table()?;
         install(lua, &table, ctx)?;
         bricolo.set(*name, table)?;

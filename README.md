@@ -112,6 +112,10 @@ open ~/Applications/bricolo.app
 
 On Linux, `just bundle-linux` builds a tarball whose `install.sh` sets up a systemd user service. [Installing](docs/install.md) covers both, plus permissions and uninstalling.
 
+### Ask for an app in the hub
+
+Type what you want on Home, such as *"show my battery and warn me at 20%"*. Claude Code writes it, you see what it can reach, and it runs once you press Add app. [Ask for an app](docs/ask.md) has the details.
+
 ### Let your AI agent build the app
 
 ```bash
@@ -172,6 +176,7 @@ The [`apps/`](apps/) folder holds real apps that run every day on the author's m
 | [The big idea](docs/vision.md) | Why this exists, what it makes possible, and where it can go |
 | [Getting started](docs/getting-started.md) | Install the node, then write a first script and a first plugin |
 | [Build your own app](docs/apps.md) | Scripts, plugins, sidecars, templates, capabilities and sharing |
+| [Ask for an app](docs/ask.md) | Build an app from a sentence in the hub, and what keeps it safe |
 | [Writing scripts](docs/scripts.md) | The `bricolo` Lua library, the sandbox, and a Hammerspoon migration table |
 | [Device mesh](docs/mesh.md) | Pairing, routing rules, transports and the security model |
 | [The hub](docs/ui.md) | `bricolo-ui`, the menu bar item, panels and the `ui` capability |

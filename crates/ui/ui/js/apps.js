@@ -3,6 +3,7 @@
 // opens the drawer with the tabs Now, Controls, Settings, Shortcuts and
 // Health.
 
+import { askedFor } from "./ask.js";
 import { chordLabel, hotkeyChip, hotkeyErrors, shortcutName } from "./chord.js";
 import { badge, commands, emptyState, h, toggle } from "./dom.js";
 import { icon } from "./icons.js";
@@ -512,6 +513,7 @@ function tabOverview(a) {
     !tile?.status_text && !a.widget && !tile?.switches.length && !tile?.buttons.length
       ? nothing(Object.keys(a.item.hotkeys ?? {}).length ? "This app shows nothing here. Its shortcuts run it." : "This app shows nothing here.")
       : null,
+    askedFor(a),
   ];
 }
 

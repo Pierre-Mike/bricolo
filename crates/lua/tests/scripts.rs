@@ -658,6 +658,7 @@ impl Node {
                 dir: self.dir.clone(),
                 watch,
                 limits,
+                read_limits: read_test_limits,
                 disabled: self.disabled.clone(),
             },
         )
@@ -2166,4 +2167,75 @@ bricolo.log.info("done", r.verification, c.verification, found[1].value, blocked
         "done verified unverified Saved true 30 42 true",
     )
     .await;
+}
+
+/// The tests' own `<name>.toml`: one capability or `disk:` grant per line.
+fn read_test_limits(_: &str, text: &str) -> Result<bricolo_lua::Limited, String> {
+    let mut limited = bricolo_lua::Limited::default();
+    for line in text.lines() {
+        if line == "broken" {
+            return Err("broken".into());
+        }
+        match bricolo_providers::disk::DiskGrant::parse(line, std::path::Path::new("/nowhere")) {
+            Some(grant) => limited.disk.push(grant),
+            None => {
+                limited.capabilities.insert(line.into());
+            }
+        }
+    }
+    Ok(limited)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_script_reaches_only_what_its_toml_lists() {
+    let mut rig = Node::new();
+    let open = rig.dir.parent().unwrap().join("open");
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::write(rig.dir.parent().unwrap().join("secret"), "s").unwrap();
+    rig.write("lib/util.lua", "return 1");
+    rig.write("small.toml", &format!("disk\ndisk:{}", open.display()));
+    rig.write(
+        "small.lua",
+        &format!(
+            r#"
+            local ok, err = pcall(function() return bricolo.shell.run("/bin/ls") end)
+            bricolo.log.info("shell " .. tostring(ok) .. " " .. tostring(err):match("bricolo%.shell is not allowed"))
+            bricolo.log.info("raw " .. tostring(rawget(bricolo.shell, "run")))
+            bricolo.log.info("modules " .. tostring(require) .. tostring(dofile) .. tostring(loadfile))
+            bricolo.log.info("inside " .. tostring(bricolo.disk.write("{0}/a", "x")))
+            local _, denied = bricolo.disk.read("{1}")
+            bricolo.log.info("outside " .. tostring(denied))
+            "#,
+            open.display(),
+            rig.dir.parent().unwrap().join("secret").display(),
+        ),
+    );
+    rig.start(false).await;
+    for line in [
+        "shell false bricolo.shell is not allowed",
+        "raw nil",
+        "modules nilnilnil",
+        "inside true",
+        "outside denied",
+    ] {
+        rig.expect_line("small", line).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_limits_keep_a_script_off_and_new_limits_reload_it() {
+    let mut rig = Node::new();
+    rig.write("a.toml", "broken");
+    rig.write(
+        "a.lua",
+        "bricolo.log.info(tostring((pcall(function() return bricolo.kv.get end))))",
+    );
+    rig.start(true).await;
+    let info = rig.info("a").await.unwrap();
+    assert_eq!(info.state, State::Off);
+    assert_eq!(info.error.as_deref(), Some("a.toml: broken"));
+    rig.write("a.toml", "timer");
+    rig.expect_line("a", "false").await;
+    rig.write("a.toml", "kv");
+    rig.expect_line("a", "true").await;
 }

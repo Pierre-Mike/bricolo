@@ -4,6 +4,7 @@
 // requests.
 
 import { closeApp, openApp, renderApps, renderDrawer } from "./apps.js";
+import { askReset } from "./ask.js";
 import { isRecording, setupHotkeys } from "./chord.js";
 import { redrawMustWait, tilesChanged } from "./controls.js";
 import { badge, emptyState, h } from "./dom.js";
@@ -819,6 +820,7 @@ async function main() {
     model.connected = e.connected;
     model.reason = e.reason ?? "";
     if (!e.connected) {
+      askReset();
       model.status = null;
       model.ui = { tiles: {}, widgets: {}, panels: [] };
     }

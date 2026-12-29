@@ -280,6 +280,8 @@ bricolo install peer:mac/<sha256>               # the plugin the peer "mac" has 
 
 ## Writing apps with a coding agent
 
+For a small app, type it in the box on the hub's Home: [Ask for an app](ask.md). The skill below is for plugins, sidecars and work in a repository.
+
 The `create-bricolo-app` skill in [skills/create-bricolo-app](../skills/create-bricolo-app/SKILL.md) teaches a coding agent the whole loop, from an app idea to a running app: restate the goal and propose a shape, map features to capabilities and name the gaps, pick scripts, plugins and sidecars, show a short plan, then scaffold, test, install, check with `bricolo status`, `bricolo fire`, `bricolo logs` and `bricolo sidecar list`, and share with `bricolo pack`. It follows the open Agent Skills format and names no agent's tools, so Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor and others can use it.
 
 The skill is compiled into `bricolo`:
