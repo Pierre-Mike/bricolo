@@ -5,6 +5,7 @@
 // the cards. `?layout=classic` brings back the old layout in the dev hub.
 
 import { openApp, dot, stateText } from "./apps.js";
+import { renderAsk } from "./ask.js";
 import { controlSwitch } from "./controls.js";
 import { emptyState, h } from "./dom.js";
 import { chordLabel } from "./chord.js";
@@ -132,6 +133,7 @@ export function renderHomeCards() {
   return h(
     "div",
     { class: "home cards-home" },
+    renderAsk(),
     h(
       "div",
       { class: "folds" },
@@ -145,7 +147,7 @@ export function renderHomeCards() {
       : emptyState({
           icon: "apps",
           title: all.length ? "Nothing on Home yet" : "No apps yet",
-          text: all.length ? "Open an app and turn on Show on Home." : "Add an app from a terminal, then it shows here.",
+          text: all.length ? "Open an app and turn on Show on Home." : "Ask for one above, or add one from a terminal.",
         }),
     elsewhere > 0 && cards.length
       ? h(

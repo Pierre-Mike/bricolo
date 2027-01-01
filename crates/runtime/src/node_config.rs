@@ -33,6 +33,10 @@
 //!
 //! [claude-code]           # see bricolo_providers::claude_code
 //! dirs = ["~/Github"]
+//!
+//! [builder]               # the hub's Ask box, see docs/ask.md
+//! model = "sonnet"
+//! max_budget_usd = 3
 //! ```
 
 use std::collections::BTreeMap;
@@ -72,6 +76,9 @@ pub struct NodeConfig {
     /// `[claude-code]`: the folders Claude Code sessions may work in.
     #[serde(default, rename = "claude-code")]
     pub claude_code: ClaudeCodeConfig,
+    /// `[builder]`: the AI that builds apps from what the user asks for.
+    #[serde(default)]
+    pub builder: BuilderConfig,
     /// The `[mesh]` settings, read by the node through `bricolo-mesh`.
     #[serde(default)]
     pub mesh: toml::Table,
@@ -87,6 +94,36 @@ pub struct RuntimeLimits {
     pub event_budget_ms: u64,
     #[serde(default = "default_init_budget")]
     pub init_budget_ms: u64,
+}
+
+/// `[builder]`: how the hub's Ask box runs Claude Code.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BuilderConfig {
+    /// The `claude` program. Default: `[claude-code] command`, else
+    /// "claude" on `PATH`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// `--model`; default: Claude Code's own.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The most one turn may cost, counted at API prices.
+    #[serde(default = "default_max_budget")]
+    pub max_budget_usd: f64,
+}
+
+impl Default for BuilderConfig {
+    fn default() -> Self {
+        Self {
+            command: None,
+            model: None,
+            max_budget_usd: default_max_budget(),
+        }
+    }
+}
+
+fn default_max_budget() -> f64 {
+    3.0
 }
 
 fn default_name() -> String {
@@ -120,6 +157,7 @@ impl Default for NodeConfig {
             mic: MicConfig::default(),
             camera: CameraConfig::default(),
             claude_code: ClaudeCodeConfig::default(),
+            builder: BuilderConfig::default(),
             mesh: toml::Table::new(),
             mcp: toml::Table::new(),
         }
@@ -196,6 +234,14 @@ mod tests {
         assert_eq!(node, NodeConfig::default());
         assert_eq!(node.runtime.event_budget_ms, 500);
         assert!(toml::from_str::<NodeConfig>("colour = 1").is_err());
+    }
+
+    #[test]
+    fn reads_builder() {
+        let node: NodeConfig = toml::from_str("[builder]\nmodel = \"sonnet\"").unwrap();
+        assert_eq!(node.builder.model.as_deref(), Some("sonnet"));
+        assert_eq!(node.builder.max_budget_usd, 3.0);
+        assert!(toml::from_str::<NodeConfig>("[builder]\nkey = \"x\"").is_err());
     }
 
     #[test]

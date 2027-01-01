@@ -100,9 +100,17 @@ pub fn new_state(ctx: &Arc<Ctx>) -> mlua::Result<Lua> {
     package.set("loaded", loaded.clone())?;
     g.set("package", package)?;
     lua.set_named_registry_value(LOADED, loaded)?;
-    g.set("require", require(&lua, ctx)?)?;
-    g.set("dofile", dofile(&lua, ctx)?)?;
-    g.set("loadfile", loadfile(&lua, ctx)?)?;
+    // A limited script is one file: other scripts' code, and what is
+    // written in it, stays out of its reach.
+    if ctx.capabilities.is_none() {
+        g.set("require", require(&lua, ctx)?)?;
+        g.set("dofile", dofile(&lua, ctx)?)?;
+        g.set("loadfile", loadfile(&lua, ctx)?)?;
+    } else {
+        for name in ["require", "dofile", "loadfile"] {
+            g.set(name, Nil)?;
+        }
+    }
     lua.load(PRELUDE)
         .set_name("=prelude")
         .call::<()>(Lua::poll_pending())?;

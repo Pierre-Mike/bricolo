@@ -262,6 +262,25 @@ Each script gets Lua 5.4's `string`, `table`, `math`, `utf8` and `coroutine` lib
 
 Reach files, the network and the rest of the machine through `bricolo`.
 
+### Limiting a script
+
+A script on its own is trusted with everything. Put a `<name>.toml` next to `<name>.lua` and the node holds the script to what that file lists. It has the format of `plugin.toml`, without `wasm` and `[settings]`:
+
+```toml
+name = "notes"
+version = "0.1.0"
+description = "Appends the clipboard to today's note."
+imports = ["clipboard", "hotkey", "disk"]
+permissions = ["disk:/Users/me/Notes"]
+```
+
+- A call to a capability that isn't in `imports` raises an error. `log` always works.
+- `disk` reaches the folders in `permissions`, `shell` the programs in `[shell] allow`, and `http` the hosts in `[http] allow`.
+- There is no `require`, `dofile` or `loadfile`, so the file you read is all that runs.
+- A `<name>.toml` that can't be read or parsed keeps the script from starting. Saving it reloads the script.
+
+The hub's [Ask box](ask.md) writes this file for each app it builds. `bricolo pack` and `bricolo install` refuse a limited script, because the copy would arrive without its limits.
+
 ## Coming from Hammerspoon
 
 | Hammerspoon | bricolo |

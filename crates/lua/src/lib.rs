@@ -11,6 +11,9 @@
 //!   them.
 //! - A failing call returns `nil, err`, where `err` is `"unavailable"`,
 //!   `"timeout"`, `"denied"` or `"failed: <message>"`.
+//! - A script with a `<name>.toml` next to it is limited: it calls only the
+//!   capabilities, folders, programs and servers that file lists. Without
+//!   one it is trusted with everything.
 //! - An uncaught error restarts the script once; a second one turns it off
 //!   until its file changes or `bricolo` reloads it. Other scripts keep running.
 //!
@@ -25,7 +28,11 @@ mod tier;
 
 pub use mailbox::Mailbox;
 pub use script::{ScriptInfo, State};
-pub use tier::{Limits, Options, ScriptStatus, Scripts, caller_name, valid_name};
+pub use stdlib::capability_tables;
+pub use tier::{
+    Limited, Limits, Options, ReadLimits, ScriptStatus, Scripts, caller_name, limits_file,
+    valid_name,
+};
 
 /// Compiles a script without running it, for `bricolo check <file>.lua`.
 /// Reports syntax errors only: a misspelled `bricolo` call shows up when the

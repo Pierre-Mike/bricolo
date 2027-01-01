@@ -35,6 +35,8 @@ The fake acts like a node. A new log line arrives every second or two, the world
 | `?state=down` | No node answers. Start node brings it up after a second |
 | `?state=empty` | A node with no plugins, scripts, sidecars or mesh |
 | `?view=<name>` | Opens on `home`, `apps`, `sidecars`, `library`, `mesh` or `logs`, like `bricolo-ui --view` |
+| `?ask=<state>` | A request on Home: `ready`, `asking`, `failed` or `added` |
+| `?ai=missing`, `?ai=signed-out` | Home's help for connecting Claude |
 | `?recording=1` | dictation holds the microphone, so the Recording badge shows |
 | `?wg=<state>` | The WireGuard card's tunnel: `up` (the default), `degraded`, `connecting`, `down`, `failed` or `offline` |
 | `?quiet=1` | No new log lines and no moving widgets, for screenshots that stay the same |

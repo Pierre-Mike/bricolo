@@ -28,6 +28,11 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/skill.rs"));
 }
 
+/// The embedded skill's files, by path relative to it.
+pub fn files() -> &'static [(&'static str, &'static str)] {
+    embedded::FILES
+}
+
 pub const NAME: &str = "create-bricolo-app";
 /// Written next to SKILL.md: the `bricolo` version that installed the copy.
 const MARKER: &str = ".bricolo-version";

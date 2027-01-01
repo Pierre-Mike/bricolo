@@ -39,6 +39,21 @@ impl Default for Limits {
     }
 }
 
+/// What a limited script may reach, from the `<name>.toml` next to it.
+/// A script without that file is trusted with everything.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Limited {
+    /// The capabilities it may call, by WIT name. `log` is always allowed.
+    pub capabilities: BTreeSet<String>,
+    pub disk: Vec<DiskGrant>,
+    pub shell: ShellGrant,
+    pub http: Vec<String>,
+}
+
+/// Reads the text of a script's `<name>.toml`, given the script's name.
+/// The node passes one that understands `plugin.toml`'s format.
+pub type ReadLimits = fn(name: &str, text: &str) -> Result<Limited, String>;
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// The `scripts/` folder. Created if missing.
@@ -46,6 +61,8 @@ pub struct Options {
     /// Reload a script when its file changes.
     pub watch: bool,
     pub limits: Limits,
+    /// How to read a limited script's `<name>.toml`.
+    pub read_limits: ReadLimits,
     /// Scripts turned off in the hub, by name without `.lua`. They are not
     /// started; see [`Scripts::set_enabled`].
     pub disabled: BTreeSet<String>,
@@ -78,6 +95,7 @@ pub struct Scripts {
     slots: tokio::sync::Mutex<BTreeMap<String, Slot>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     disabled: Mutex<BTreeSet<String>>,
+    read_limits: ReadLimits,
 }
 
 /// A script name: the file name without `.lua`, made of ASCII letters,
@@ -105,7 +123,35 @@ fn script_name(rel: &Path) -> Option<String> {
     valid_name(stem).then(|| stem.to_string())
 }
 
-/// Scripts are trusted: `disk` reaches every path.
+/// The file next to `<name>.lua` that limits it.
+pub fn limits_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.toml"))
+}
+
+/// The script whose limits `rel` holds, when it is a `<name>.toml`.
+fn limits_name(rel: &Path) -> Option<String> {
+    if rel.components().count() != 1 || rel.extension()? != "toml" {
+        return None;
+    }
+    let stem = rel.file_stem()?.to_str()?;
+    valid_name(stem).then(|| stem.to_string())
+}
+
+/// The text of a script's `<name>.toml`, or `None` when it has none. Any
+/// other trouble is an error, so an unreadable file never means "trusted".
+fn read_limits_text(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    let path = limits_file(dir, name);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        Ok(_) => {}
+    }
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+/// Scripts are trusted, unless limited: `disk` reaches every path.
 fn everywhere() -> Vec<DiskGrant> {
     #[cfg(windows)]
     let roots: Vec<PathBuf> = ('A'..='Z')
@@ -141,6 +187,7 @@ impl Scripts {
             slots: tokio::sync::Mutex::default(),
             watcher: Mutex::new(None),
             disabled: Mutex::new(options.disabled.clone()),
+            read_limits: options.read_limits,
         });
         scripts.load_all().await;
         if options.watch {
@@ -185,15 +232,31 @@ impl Scripts {
         let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default())
             .map_err(|e| e.to_string())?;
         sandbox::compile(&lua, &source, &caller_name).map_err(|e| e.to_string())?;
-        Ok(Spec {
-            name: name.to_string(),
-            caller: Caller {
+        let limits_text = read_limits_text(&self.env.dir, name)?;
+        let limited = limits_text
+            .as_deref()
+            .map(|text| (self.read_limits)(name, text).map_err(|e| format!("{name}.toml: {e}")))
+            .transpose()?;
+        let caller = match &limited {
+            Some(l) => Caller {
+                plugin: caller_name,
+                disk: l.disk.clone(),
+                shell: l.shell.clone(),
+                http: l.http.clone(),
+            },
+            None => Caller {
                 plugin: caller_name,
                 disk: everywhere(),
                 shell: ShellGrant::any(),
                 http: vec![bricolo_providers::http::ANY.into()],
             },
+        };
+        Ok(Spec {
+            name: name.to_string(),
+            caller,
             source,
+            limits_text,
+            capabilities: limited.map(|l| l.capabilities),
         })
     }
 
@@ -416,6 +479,21 @@ impl Scripts {
         for rel in changed {
             let full = self.env.dir.join(rel);
             let now = std::fs::read(&full).ok();
+            if let Some(name) = limits_name(rel) {
+                let same = slots.get(&name).is_some_and(|slot| {
+                    slot.running.is_some()
+                        && slot
+                            .spec
+                            .as_ref()
+                            .and_then(|s| s.limits_text.as_ref())
+                            .map(String::as_bytes)
+                            == now.as_deref()
+                });
+                if !same && self.env.dir.join(caller_name(&name)).is_file() {
+                    names.insert(name);
+                }
+                continue;
+            }
             if let Some(name) = script_name(rel) {
                 let same = slots.get(&name).is_some_and(|slot| {
                     slot.running.is_some() && slot.spec.as_ref().map(|s| &s.source) == now.as_ref()

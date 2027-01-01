@@ -56,6 +56,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::NOT_RUNNING;
+use crate::builder::{self, Builder};
 use crate::library;
 use crate::state::NodeState;
 use crate::{settings, sidecar};
@@ -180,6 +181,38 @@ pub enum Request {
         plugin: String,
         values: serde_json::Map<String, Value>,
     },
+    /// Asks the AI for a new app.
+    Ask {
+        text: String,
+    },
+    /// Answers the AI's question, or asks for a change to an app it built.
+    AskReply {
+        id: String,
+        text: String,
+    },
+    /// Installs the draft the user was shown: revision `rev` of it.
+    AskAdd {
+        id: String,
+        rev: u32,
+    },
+    /// Puts back what was there before the last install.
+    AskUndo {
+        id: String,
+    },
+    /// Stops the AI.
+    AskStop {
+        id: String,
+    },
+    /// Takes a request off the hub's Home; one that led to no app is deleted.
+    AskClose {
+        id: String,
+    },
+    /// The draft's script and its limits, to read before adding it.
+    AskCode {
+        id: String,
+    },
+    /// Whether Claude Code is installed and signed in.
+    AiCheck,
     /// What the user did with a tile or panel.
     UiAction {
         action: UiAction,
@@ -201,6 +234,8 @@ pub struct Node {
     pub mesh: Option<Mesh>,
     /// The MCP gateway, unless `[mcp] enabled = false`.
     pub gateway: Option<crate::gateway::Gateway>,
+    /// Apps asked for in the hub.
+    pub builder: Arc<Builder>,
     /// Bumped after a request changes something, so subscribers send the
     /// new status at once instead of at their next tick.
     pub changed: watch::Sender<u64>,
@@ -241,6 +276,7 @@ impl Node {
         } else {
             None
         };
+        let changed = watch::channel(0).0;
         let started = match Self::start_tiers(paths, options, &state, mesh.clone()).await {
             Ok(tiers) => Self::start_gateway(paths, &tiers.0, mesh.clone())
                 .await
@@ -249,11 +285,12 @@ impl Node {
         };
         match started {
             Ok(((runtime, scripts), gateway)) => Ok(Self {
+                builder: Builder::load(paths, &runtime, changed.clone()),
                 runtime,
                 scripts,
                 mesh,
                 gateway,
-                changed: watch::channel(0).0,
+                changed,
                 state: tokio::sync::Mutex::new(state),
                 rules,
                 restart: tokio::sync::Notify::new(),
@@ -317,6 +354,7 @@ impl Node {
                     event_budget_ms: limits.event_budget_ms,
                     init_budget_ms: limits.init_budget_ms,
                 },
+                read_limits: crate::builder::check::read_limits,
                 disabled: state.disabled_scripts.clone(),
             },
         )
@@ -336,6 +374,7 @@ impl Node {
     /// runtime then stops the plugins and the sidecars. The mesh goes last,
     /// so peers see this node leave at once.
     pub async fn shutdown(&self) {
+        self.builder.shutdown();
         self.scripts.shutdown().await;
         self.runtime.shutdown().await;
         if let Some(mesh) = &self.mesh {
@@ -348,6 +387,7 @@ impl Node {
         let mut status = serde_json::to_value(self.runtime.status().await).unwrap_or_default();
         self.add_sidecar_users(&mut status).await;
         status["scripts"] = serde_json::to_value(self.scripts.status().await).unwrap_or_default();
+        status["builds"] = self.builder.view();
         status["running"] = json!(true);
         status["mesh"] = match &self.mesh {
             Some(mesh) => {
@@ -524,6 +564,10 @@ impl Node {
     }
 }
 
+fn answer(result: Result<Value, String>) -> Value {
+    result.unwrap_or_else(|e| json!({ "error": e }))
+}
+
 pub async fn handle(node: &Node, line: &str) -> Value {
     let runtime = &node.runtime;
     match serde_json::from_str::<Request>(line) {
@@ -630,6 +674,22 @@ pub async fn handle(node: &Node, line: &str) -> Value {
             answer["status"] = json!(runtime.plugin_status(&plugin).await);
             answer
         }
+        Ok(Request::Ask { text }) => {
+            let facts = builder::facts(&node.status().await);
+            answer(node.builder.ask(&text, facts))
+        }
+        Ok(Request::AskReply { id, text }) => {
+            let facts = builder::facts(&node.status().await);
+            answer(node.builder.reply(&id, &text, facts))
+        }
+        Ok(Request::AskAdd { id, rev }) => {
+            answer(node.builder.add(&node.scripts, runtime, &id, rev).await)
+        }
+        Ok(Request::AskUndo { id }) => answer(node.builder.undo(&node.scripts, &id).await),
+        Ok(Request::AskStop { id }) => answer(node.builder.stop(&id)),
+        Ok(Request::AskClose { id }) => answer(node.builder.close(&id)),
+        Ok(Request::AskCode { id }) => answer(node.builder.code(&id)),
+        Ok(Request::AiCheck) => node.builder.ai().await,
         Ok(Request::UiAction { action }) => match runtime.local_providers().ui.act(action) {
             Ok(()) => json!({ "ok": true }),
             Err(e) => json!({ "error": e.to_string() }),

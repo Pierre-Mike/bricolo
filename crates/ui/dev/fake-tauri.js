@@ -138,6 +138,7 @@
       sidecars: copy(sidecars),
       active_sensors: activeSensors(),
       scripts: scripts.map((s) => appStatus(s, false)),
+      builds: copy(builds),
       running: true,
       mesh,
       mcp: { enabled: true, http: "127.0.0.1:8790" },
@@ -496,8 +497,121 @@
     }
   }
 
+  // The Ask box
+
+  // The requests as crates/node/src/builder.rs lists them. `ask=<state>`
+  // opens with one in that state; `ai=missing` or `ai=signed-out` shows
+  // the connect help.
+  const builds = [];
+  const askTimers = new Map();
+  const ASK_DRAFT = {
+    name: "battery-watch",
+    description: "Shows how full the battery is and warns you when it drops below 20%.",
+    access: [
+      { text: "Send to and receive from api.example.com:443 on the internet", care: true, new: false },
+      { text: "Show controls, values and messages", care: false, new: false },
+      { text: "Run at set times", care: false, new: false },
+      { text: "See the battery and how long you have been away, and keep this computer awake", care: false, new: false },
+      { text: "Show notifications", care: false, new: false },
+    ],
+  };
+  const ASK_CODE = {
+    limits: 'name = "battery-watch"\nversion = "0.1.0"\nimports = ["ui", "timer", "notify", "system", "http"]\n\n[http]\nallow = ["api.example.com:443"]\n',
+    source: 'bricolo.timer.every(60000, function()\n  local p, err = bricolo.system.power()\n  if not p then return bricolo.log.warn(err) end\n  bricolo.ui.set_widget({ title = "Battery", rows = { { left = "Charge", right = p.percent .. "%" } } })\nend)\n',
+  };
+  const askBuild = (request, state) => ({
+    id: `b${Date.now()}${builds.length}`,
+    request,
+    state,
+    step: "Writing the app",
+    message: "",
+    rev: 0,
+    draft: null,
+    app: null,
+    can_undo: false,
+    closed: false,
+    started: Math.floor(Date.now() / 1000),
+    updated: Math.floor(Date.now() / 1000),
+  });
+  function askReady(b) {
+    b.state = "ready";
+    b.rev += 1;
+    b.message = "It checks every minute, and its card is on Home.";
+    b.draft = copy(ASK_DRAFT);
+    b.draft.access[0].new = !!b.app;
+  }
+  function askWork(b) {
+    b.state = "working";
+    b.message = "";
+    const steps = ["Starting Claude", "Reading how bricolo works", "Writing the app"];
+    const next = () => {
+      b.step = steps.shift();
+      if (b.step) askTimers.set(b.id, setTimeout(next, 1200));
+      else askReady(b);
+      changed.status();
+    };
+    next();
+  }
+  const askState = params.get("ask");
+  if (askState) {
+    const b = askBuild("Show my battery and warn me at 20%", askState);
+    if (askState === "ready") askReady(b);
+    if (askState === "asking") b.message = "Should it warn you once, or every time it checks?";
+    if (askState === "failed") b.message = "Claude could not get this right: app.toml: description is missing";
+    if (askState === "added") Object.assign(b, { app: "sound_mixer", can_undo: true, message: "It checks every minute, and its card is on Home." });
+    builds.push(b);
+  }
+
+  function handleAsk(req) {
+    if (req.cmd === "ai-check") {
+      const ai = params.get("ai");
+      if (ai === "missing") return { ready: false, problem: "Claude Code is not installed on this computer.", fix: "npm install -g @anthropic-ai/claude-code" };
+      if (ai === "signed-out") return { ready: false, problem: "Claude Code is not signed in.", fix: "claude auth login" };
+      return { ready: true, problem: null, fix: null };
+    }
+    if (req.cmd === "ask") {
+      const b = askBuild(req.text, "working");
+      builds.unshift(b);
+      askWork(b);
+      return { id: b.id };
+    }
+    const b = builds.find((x) => x.id === req.id);
+    if (!b) return { error: "That request is gone." };
+    const done = (answer) => {
+      changed.status();
+      return answer;
+    };
+    switch (req.cmd) {
+      case "ask-reply":
+        askWork(b);
+        return { id: b.id };
+      case "ask-add":
+        if (b.state !== "ready" || b.rev !== req.rev) return { error: "This changed since you looked. Check it again." };
+        if (!findScript(b.draft.name)) scripts.push({ name: b.draft.name, state: "running", error: null, restarts: 0, hotkeys: {}, hotkey_defaults: {}, timers: 1 });
+        Object.assign(b, { state: "added", app: b.draft.name, can_undo: true, draft: null });
+        return done({ added: b.app });
+      case "ask-undo": {
+        const at = scripts.findIndex((s) => s.name === b.app);
+        if (at >= 0) scripts.splice(at, 1);
+        Object.assign(b, { state: "removed", app: null, can_undo: false, message: "" });
+        return done({ undone: true });
+      }
+      case "ask-stop":
+        clearTimeout(askTimers.get(b.id));
+        Object.assign(b, { state: "failed", message: "Stopped." });
+        return done({ stopping: b.id });
+      case "ask-close":
+        if (b.app) b.closed = true;
+        else builds.splice(builds.indexOf(b), 1);
+        return done({ closed: b.id });
+      default:
+        return copy(ASK_CODE);
+    }
+  }
+
   async function handle(req) {
     const cmd = req?.cmd;
+    if (cmd === "ai-check" || cmd?.startsWith("ask")) return handleAsk(req);
     switch (cmd) {
       case "status":
         return status();
@@ -750,7 +864,7 @@
   // The commands bricolo-ui registers
 
   // crates/ui/src/client.rs ALLOWED: what a page may send.
-  const ALLOWED = new Set(["status", "reload", "reload-script", "enable", "disable", "restart-sidecar", "wake-sidecar", "sleep-sidecar", "ui-action", "fire", "set-hotkey", "library", "permissions", "open-settings", "restart-node", "settings", "set-settings", "mcp-connect"]);
+  const ALLOWED = new Set(["status", "reload", "reload-script", "enable", "disable", "restart-sidecar", "wake-sidecar", "sleep-sidecar", "ui-action", "fire", "set-hotkey", "library", "permissions", "open-settings", "restart-node", "settings", "set-settings", "mcp-connect", "ask", "ask-reply", "ask-add", "ask-undo", "ask-stop", "ask-close", "ask-code", "ai-check"]);
 
   function panelFor(kind) {
     const f = F.panels[kind];

@@ -2,6 +2,7 @@
 // done, what needs attention, the switches you pinned, and every widget.
 
 import { openApp } from "./apps.js";
+import { renderAsk } from "./ask.js";
 import { controlSwitch } from "./controls.js";
 import { badge, emptyState, h } from "./dom.js";
 import { icon } from "./icons.js";
@@ -233,6 +234,7 @@ export function renderHome() {
   return h(
     "div",
     { class: "home" },
+    renderAsk(),
     renderSetup(),
     list.length
       ? [

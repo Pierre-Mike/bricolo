@@ -16,7 +16,7 @@ One or more scripts or plugins, plus the sidecars they call, that together do on
 ### Parts of an app
 
 **Script**:
-One trusted Lua 5.4 file in `scripts/` that the node runs with every capability and reloads on save.
+One Lua 5.4 file in `scripts/` that the node reloads on save. It's trusted with every capability, unless a `<name>.toml` next to it limits it to what that file lists.
 _Avoid_: lua plugin, lua plugins
 
 **Plugin**:

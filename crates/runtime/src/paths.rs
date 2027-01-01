@@ -87,6 +87,11 @@ impl Paths {
     pub fn state_toml(&self) -> PathBuf {
         self.data.join("state.toml")
     }
+    /// Apps the user asked for in the hub: one JSON file and one draft
+    /// folder each.
+    pub fn builds_dir(&self) -> PathBuf {
+        self.data.join("builds")
+    }
     /// The chords the user changed in the hub, kept across restarts.
     pub fn hotkeys_toml(&self) -> PathBuf {
         self.data.join("hotkeys.toml")
